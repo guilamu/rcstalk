@@ -2,7 +2,7 @@
 
 **A native, lightweight portable Windows client for your phone's SMS and RCS, in small windows inspired by Google Talk.**
 
-**Current version: v0.1.0** · [Download for Windows](https://github.com/guilamu/rcstalk/releases/latest) (portable .exe)
+**Current version: v0.1.1** · [Download for Windows](https://github.com/guilamu/rcstalk/releases/latest) (portable .exe)
 
 ![RCSTalk: conversation list, a conversation, a separate group window, a new conversation and an alert](captures/rcstalk.png)
 
@@ -42,7 +42,8 @@ and RCS:
   play a sound and flash the taskbar, and each of these can be turned off.
 - **Notification area icon** with an unread badge. Its menu lists recent conversations
   and has a "Mark all as read" command. RCSTalk can start with Windows, hidden near the
-  clock.
+  clock. The main window can also stay out of the taskbar: minimizing it then hides it,
+  and the icon brings it back.
 - Light, dark or system theme. Interface in English, French and Spanish.
 
 <details>
@@ -62,7 +63,8 @@ and RCS:
    your replies through it, end to end over Google's Messages for web protocol.
 3. The session is stored in `%APPDATA%\RCSTalk`, **encrypted with Windows DPAPI**, so
    only your Windows account on this PC can read it. The cached conversation list is
-   encrypted the same way.
+   encrypted the same way. A small plain-text `session.log` records when the session
+   connects or ends, and why. It contains no messages, cookies or tokens.
 
 The protocol comes from the [`gmessages-proto`](https://crates.io/crates/gmessages-proto)
 library. RCSTalk uses a lightly modified copy in `vendor/`, which adds the BotGuard
@@ -87,7 +89,7 @@ It needs Windows 10 or 11 and the Microsoft Edge WebView2 runtime, which comes w
 Windows 11 and is only used for the Google sign-in window. Windows SmartScreen may warn
 about an unsigned executable: choose "More info", then "Run anyway".
 
-RCSTalk keeps its settings and encrypted session in `%APPDATA%\RCSTalk`. To remove it,
+RCSTalk keeps its settings, encrypted session and session log in `%APPDATA%\RCSTalk`. To remove it,
 turn off "Launch at Windows startup" if you enabled it, then delete `rcstalk.exe` and
 that folder.
 
@@ -104,12 +106,49 @@ release build uses full LTO and takes a few minutes. A demo mode with fictitious
 (no phone needed) produced the screenshots:
 
 ```
-rcstalk --demo [--dark] [--shots <folder>]
+rcstalk --demo [--dark] [--no-taskbar] [--shots <folder>]
 ```
+
+## Changelog
+
+### 0.1.1 (2026-12-18)
+
+**Added**
+
+- `session.log` in `%APPDATA%\RCSTalk` records when the session connects or ends, and why,
+  to explain unexpected requests to pair again. It contains no messages, cookies or tokens.
+- `--no-taskbar` option for the demo mode.
+- License file of the bundled `gmessages-proto` library in the source.
+
+**Changed**
+
+- With "Hide from the taskbar" turned on, minimizing the main window hides it. The icon
+  near the clock brings it back.
+
+**Fixed**
+
+- With "Hide from the taskbar" turned on, the main window had a small red close button and
+  no icon, minimize or maximize buttons. It now keeps its normal title bar.
+- "Hide from the taskbar" was ignored at startup, until the window was hidden and shown
+  again.
+
+### 0.1.0 (2026-12-18)
+
+First public release.
+
+- Pairing through your Google account, with an encrypted session.
+- Conversation list with search, unread messages and "Typing…" indicators.
+- Conversations in the main window or in separate windows, which can be pinned on top.
+- Images, files and clickable links. Files are sent with the paper clip, images pasted with
+  Ctrl+V.
+- New conversations from the phone's contacts.
+- Alerts with a reply box, and a notification area icon with recent conversations and
+  "Mark all as read".
+- Light, dark and system themes. Interface in English, French and Spanish.
 
 ## Status and disclaimer
 
-RCSTalk is an early, personal project (v0.1.0). It relies on an unofficial,
+RCSTalk is an early, personal project (v0.1.1). It relies on an unofficial,
 reverse-engineered protocol that Google may change at any time. It is **not affiliated
 with or endorsed by Google**. Google Talk, Google Messages and Android are trademarks
 of Google LLC. Use at your own risk.

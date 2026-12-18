@@ -97,6 +97,19 @@ fn save_session(s: &Session) {
     let _ = std::fs::remove_file(data_dir().join("session.json"));
 }
 
+/// Vie de la session (association, connexion, fin et son motif), ajoutée à `session.log` :
+/// l'exécutable n'a pas de console. Ni cookie, ni jeton, ni message.
+fn log_session(what: &str) {
+    use std::io::Write;
+    let p = data_dir().join("session.log");
+    if std::fs::metadata(&p).is_ok_and(|m| m.len() > 256 * 1024) {
+        let _ = std::fs::remove_file(&p);
+    }
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&p) {
+        let _ = writeln!(f, "{} {what}", chrono::Local::now().format("%Y-%m-%d %H:%M:%S"));
+    }
+}
+
 fn forget_session() {
     GENERATION.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let _ = std::fs::remove_file(session_path());
@@ -383,6 +396,7 @@ async fn run(mut rx: UnboundedReceiver<Cmd>) {
                 match pair_google(&mut config).await {
                     Ok(s) => {
                         save_session(&s);
+                        log_session("paired");
                         s
                     }
                     Err(msg) => {
@@ -406,11 +420,13 @@ async fn run(mut rx: UnboundedReceiver<Cmd>) {
         let (client, mut events) = match Client::connect(config.clone(), session).await {
             Ok(x) => x,
             Err(e) if e.is_session_gone() => {
+                log_session(&format!("session refused at connection: {e}"));
                 forget_session();
                 continue;
             }
             Err(e) => {
                 failures += 1;
+                log_session(&format!("connection failed: {e}"));
                 let delay = std::time::Duration::from_secs((5u64 << (failures - 1).min(4)).min(60));
                 let msg = crate::i18n::trf(
                     "{} Retrying in {} s.",
@@ -430,6 +446,7 @@ async fn run(mut rx: UnboundedReceiver<Cmd>) {
         };
 
         failures = 0;
+        log_session("connected");
         ui::post(|s| {
             s.show_state("ready", "");
             s.set_footer(crate::i18n::tr("Loading conversations…"));
@@ -448,6 +465,7 @@ async fn run(mut rx: UnboundedReceiver<Cmd>) {
                     None => break,
                     Some(Event::LoggedOut(reason)) => {
                         tracing::warn!(?reason, "session terminée");
+                        log_session(&format!("session ended: {reason:?}"));
                         forget_session();
                         logged_out = true;
                         break;
@@ -458,6 +476,7 @@ async fn run(mut rx: UnboundedReceiver<Cmd>) {
                     None => return,
                     Some(Cmd::Unpair) => {
                         ui::post(|s| s.show_state("connecting", crate::i18n::tr("Unpairing…")));
+                        log_session("unpaired by the user");
                         if let Err(e) = client.unpair().await {
                             tracing::warn!(%e, "dissociation : le téléphone n'a pas confirmé");
                         }

@@ -404,6 +404,12 @@ pub fn init(main: &MainWindow, cmd: UnboundedSender<Cmd>, settings: Settings) {
         post(move |s| s.menu_chosen(&id));
     })));
     win::on_show_requested(|| post(|s| s.show_main()));
+    win::on_minimize_off_taskbar(|| {
+        post(|s| {
+            s.save_main_geometry();
+            let _ = s.main.hide();
+        })
+    });
     win::on_foreground_changed(|h| post(move |s| s.foreground_changed(h)));
 
     let tray = if settings.tray_enabled && !crate::settings::demo() {
@@ -464,9 +470,22 @@ impl State {
             w.set_minimized(false);
         }
         let _ = self.main.show();
-        let hide = self.settings.tray_enabled && self.settings.hide_from_taskbar && self.tray.is_some();
-        win::set_in_taskbar(w, !hide);
+        if win::hwnd(w).is_none() {
+            // Au lancement, la fenêtre n'est créée qu'au démarrage de la boucle d'événements.
+            post(|s| {
+                win::set_in_taskbar(s.main.window(), !s.off_taskbar());
+                win::bring_to_front(s.main.window());
+            });
+            return;
+        }
+        win::set_in_taskbar(w, !self.off_taskbar());
         win::bring_to_front(w);
+    }
+
+    /// La fenêtre principale reste hors de la barre des tâches (il faut l'icône pour la rouvrir).
+    fn off_taskbar(&self) -> bool {
+        self.settings.hide_from_taskbar
+            && (crate::settings::demo() || self.settings.tray_enabled && self.tray.is_some())
     }
 
     fn save_main_geometry(&mut self) {
@@ -1356,7 +1375,7 @@ impl State {
         self.place_alert();
         if !was_visible {
             // Hors de la barre des tâches, et le focus revient où il était.
-            win::set_in_taskbar(a.window(), false);
+            win::set_tool_window(a.window());
             win::set_foreground(previous);
         }
         // La hauteur n'est connue qu'après la mise en page.
@@ -1602,7 +1621,7 @@ impl State {
         }
         self.refresh_tray(lang_changed);
         if self.main.window().is_visible() {
-            let hide = self.settings.tray_enabled && self.settings.hide_from_taskbar && self.tray.is_some();
+            let hide = self.off_taskbar();
             win::set_in_taskbar(self.main.window(), !hide);
         }
     }

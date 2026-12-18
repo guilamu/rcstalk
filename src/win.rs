@@ -47,28 +47,106 @@ pub fn bring_to_front(w: &slint::Window) {
     }
 }
 
-/// Retire la fenêtre de la barre des tâches (ou l'y remet). La fenêtre est cachée puis
-/// réaffichée sans prendre le focus : Windows ne relit ce style qu'à l'affichage.
+/// Retire la fenêtre de la barre des tâches (ou l'y remet), en gardant une barre de titre
+/// normale : elle est rattachée à une fenêtre propriétaire invisible. (Le style « fenêtre
+/// d'outils » la retire aussi, mais avec une petite croix rouge, sans icône ni boutons.)
+/// La fenêtre est cachée puis réaffichée sans prendre le focus : la barre des tâches ne
+/// relit cela qu'à l'affichage.
 pub fn set_in_taskbar(w: &slint::Window, in_taskbar: bool) {
+    use windows_sys::Win32::UI::Shell::{RemoveWindowSubclass, SetWindowSubclass};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GW_OWNER, GWLP_HWNDPARENT, GetWindow};
     let Some(h) = hwnd(w) else { return };
     unsafe {
-        let ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
-        let new = if in_taskbar {
-            (ex & !(WS_EX_TOOLWINDOW as isize)) | WS_EX_APPWINDOW as isize
-        } else {
-            (ex & !(WS_EX_APPWINDOW as isize)) | WS_EX_TOOLWINDOW as isize
-        };
-        if new == ex {
+        if GetWindow(h, GW_OWNER).is_null() == in_taskbar {
+            return;
+        }
+        let owner = if in_taskbar { std::ptr::null_mut() } else { hidden_owner() };
+        if !in_taskbar && owner.is_null() {
             return;
         }
         let visible = w.is_visible();
         if visible {
             ShowWindow(h, SW_HIDE);
         }
-        SetWindowLongPtrW(h, GWL_EXSTYLE, new);
+        let ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
+        SetWindowLongPtrW(h, GWLP_HWNDPARENT, owner as isize);
+        if in_taskbar {
+            RemoveWindowSubclass(h, Some(off_taskbar_proc), 1);
+            SetWindowLongPtrW(h, GWL_EXSTYLE, ex | WS_EX_APPWINDOW as isize);
+        } else {
+            SetWindowSubclass(h, Some(off_taskbar_proc), 1, 0);
+            SetWindowLongPtrW(h, GWL_EXSTYLE, ex & !(WS_EX_APPWINDOW as isize));
+        }
         if visible {
             ShowWindow(h, SW_SHOWNOACTIVATE);
         }
+    }
+}
+
+/// Fenêtre propriétaire, jamais affichée, des fenêtres absentes de la barre des tâches.
+fn hidden_owner() -> HWND {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, WS_POPUP};
+    static OWNER: std::sync::OnceLock<isize> = std::sync::OnceLock::new();
+    *OWNER.get_or_init(|| {
+        let class = wide("STATIC");
+        let h = unsafe {
+            CreateWindowExW(
+                WS_EX_TOOLWINDOW,
+                class.as_ptr(),
+                std::ptr::null(),
+                WS_POPUP,
+                0,
+                0,
+                0,
+                0,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null(),
+            )
+        };
+        h as isize
+    }) as HWND
+}
+
+static MINIMIZE_HANDLER: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>> = std::sync::OnceLock::new();
+
+/// Appelle `f` quand on réduit une fenêtre absente de la barre des tâches.
+pub fn on_minimize_off_taskbar(f: impl Fn() + Send + Sync + 'static) {
+    let _ = MINIMIZE_HANDLER.set(Box::new(f));
+}
+
+/// Messages d'une fenêtre absente de la barre des tâches.
+unsafe extern "system" fn off_taskbar_proc(h: HWND, msg: u32, wp: usize, lp: isize, _: usize, _: usize) -> isize {
+    use windows_sys::Win32::UI::Shell::DefSubclassProc;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SC_MINIMIZE, STYLESTRUCT, WM_STYLECHANGING, WM_SYSCOMMAND};
+    // Réduite, elle resterait en petit bandeau au bas de l'écran : on la cache.
+    if msg == WM_SYSCOMMAND && (wp & 0xFFF0) as u32 == SC_MINIMIZE {
+        if let Some(f) = MINIMIZE_HANDLER.get() {
+            f();
+            return 0;
+        }
+    }
+    // winit réécrit ses styles de temps en temps et remettrait le bouton.
+    if msg == WM_STYLECHANGING && wp as i32 == GWL_EXSTYLE {
+        unsafe { (*(lp as *mut STYLESTRUCT)).styleNew &= !WS_EX_APPWINDOW };
+    }
+    unsafe { DefSubclassProc(h, msg, wp, lp) }
+}
+
+/// Fait d'une fenêtre sans cadre (l'alerte) une fenêtre d'outils : ni barre des tâches, ni
+/// Alt+Tab.
+pub fn set_tool_window(w: &slint::Window) {
+    let Some(h) = hwnd(w) else { return };
+    unsafe {
+        let ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
+        let new = (ex & !(WS_EX_APPWINDOW as isize)) | WS_EX_TOOLWINDOW as isize;
+        if new == ex {
+            return;
+        }
+        ShowWindow(h, SW_HIDE);
+        SetWindowLongPtrW(h, GWL_EXSTYLE, new);
+        ShowWindow(h, SW_SHOWNOACTIVATE);
     }
 }
 

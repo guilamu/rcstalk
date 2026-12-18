@@ -46,7 +46,8 @@ fn main() -> Result<(), slint::PlatformError> {
         .init();
 
     let settings = if demo {
-        ui::demo::settings(args.iter().any(|a| a == "--dark"))
+        let has = |opt: &str| args.iter().any(|a| a == opt);
+        ui::demo::settings(has("--dark"), has("--no-taskbar"))
     } else {
         settings::Settings::load()
     };

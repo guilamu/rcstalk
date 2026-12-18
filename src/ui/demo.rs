@@ -20,9 +20,10 @@ const GYM: &[u8] = include_bytes!("../../demo/gym.jpg");
 const ME: &str = "me";
 
 /// Réglages de la démonstration : jamais enregistrés (voir `Settings::save`).
-pub fn settings(dark: bool) -> Settings {
+pub fn settings(dark: bool, hide_from_taskbar: bool) -> Settings {
     Settings {
         theme: if dark { 2 } else { 1 },
+        hide_from_taskbar,
         sound: false,
         taskbar_flash: false,
         seen_tray_hint: true,
