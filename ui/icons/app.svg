@@ -1,0 +1,84 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <!-- Back blue speech bubble path -->
+    <path id="back-bubble" d="M 308 74 C 397 74 469 131.5 469 203 C 469 234 454.5 262.5 430.5 285.5 C 425 291 423.5 299 426 308 C 429.5 320 436.5 331.5 444.5 341.5 C 447 344.8 445 348.5 440.5 348.5 C 414 348.5 388.5 338.5 367 324.5 C 364.5 323 361.5 322.5 358.5 323.5 C 342.5 328.5 325.5 331 308 331 C 219 331 147 273.5 147 203 C 147 131.5 219 74 308 74 Z"/>
+
+    <!-- Front frosted glass speech bubble path -->
+    <path id="front-bubble" d="M 204 162 C 115 162 43 220.5 43 293 C 43 324.5 57.5 353.5 81.5 377 C 87 382.5 88.5 390.5 86 399.5 C 82.5 411.5 75.5 423 67.5 433 C 65 436.3 67 440 71.5 440 C 98 440 123.5 430 145 416 C 147.5 414.5 150.5 414 153.5 415 C 169.5 420 186.5 422.5 204 422.5 C 293 422.5 365 364 365 293 C 365 220.5 293 162 204 162 Z"/>
+
+    <clipPath id="back-clip">
+      <use href="#back-bubble"/>
+    </clipPath>
+    <clipPath id="front-clip">
+      <use href="#front-bubble"/>
+    </clipPath>
+
+    <!-- Blue bubble gradients -->
+    <linearGradient id="blue-fill" x1="25%" y1="5%" x2="80%" y2="95%">
+      <stop offset="0%" stop-color="#3a98f9"/>
+      <stop offset="45%" stop-color="#2280ef"/>
+      <stop offset="100%" stop-color="#146be6"/>
+    </linearGradient>
+
+    <linearGradient id="blue-rim" x1="20%" y1="0%" x2="80%" y2="100%">
+      <stop offset="0%" stop-color="#7ec1ff" stop-opacity="0.85"/>
+      <stop offset="45%" stop-color="#3c94f5" stop-opacity="0.35"/>
+      <stop offset="100%" stop-color="#0d57c9" stop-opacity="0.7"/>
+    </linearGradient>
+
+    <!-- Frosted glass gradients -->
+    <linearGradient id="glass-base" x1="15%" y1="10%" x2="85%" y2="95%">
+      <stop offset="0%" stop-color="#f4f6f9" stop-opacity="0.88"/>
+      <stop offset="55%" stop-color="#ebeff4" stop-opacity="0.84"/>
+      <stop offset="100%" stop-color="#dde2e8" stop-opacity="0.88"/>
+    </linearGradient>
+
+    <radialGradient id="glass-sheen" cx="26%" cy="22%" r="62%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.45"/>
+      <stop offset="55%" stop-color="#ffffff" stop-opacity="0.08"/>
+      <stop offset="100%" stop-color="#d4dce6" stop-opacity="0"/>
+    </radialGradient>
+
+    <linearGradient id="glass-border" x1="35%" y1="5%" x2="55%" y2="100%">
+      <stop offset="0%" stop-color="#e8ecf2"/>
+      <stop offset="45%" stop-color="#c6cbd3"/>
+      <stop offset="100%" stop-color="#9ea3ab"/>
+    </linearGradient>
+
+    <!-- Blur filter for frosted glass refraction of the blue bubble -->
+    <filter id="frost-blur" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="27"/>
+    </filter>
+
+    <filter id="blue-inner-glow" x="-10%" y="-10%" width="120%" height="120%">
+      <feGaussianBlur stdDeviation="4"/>
+    </filter>
+  </defs>
+
+  <!-- Back blue speech bubble -->
+  <g>
+    <use href="#back-bubble" fill="url(#blue-fill)"/>
+    <g clip-path="url(#back-clip)">
+      <use href="#back-bubble" fill="none" stroke="url(#blue-rim)" stroke-width="8" filter="url(#blue-inner-glow)"/>
+    </g>
+    <use href="#back-bubble" fill="none" stroke="#186ce0" stroke-opacity="0.35" stroke-width="1.5"/>
+  </g>
+
+  <!-- Front frosted glass speech bubble -->
+  <g>
+    <!-- Translucent glass body -->
+    <use href="#front-bubble" fill="url(#glass-base)"/>
+
+    <!-- Blurred blue bubble visible through frosted glass -->
+    <g clip-path="url(#front-clip)">
+      <use href="#back-bubble" fill="#237eef" fill-opacity="0.46" filter="url(#frost-blur)"/>
+      <!-- Soft frosted white sheen over glass -->
+      <use href="#front-bubble" fill="url(#glass-sheen)"/>
+      <!-- Subtle inner white top-left glass edge -->
+      <use href="#front-bubble" fill="none" stroke="#ffffff" stroke-opacity="0.65" stroke-width="4" transform="translate(1.5, 1.5)"/>
+    </g>
+
+    <!-- Crisp silver/grey rim stroke -->
+    <use href="#front-bubble" fill="none" stroke="url(#glass-border)" stroke-width="3.2" stroke-linejoin="round"/>
+  </g>
+</svg>

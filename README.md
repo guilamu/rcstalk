@@ -1,2 +1,120 @@
-# rcstalk
-A native, lightweight Windows client for your phone's SMS and RCS, in small windows inspired by Google Talk.
+# RCSTalk
+
+**A native, lightweight portable Windows client for your phone's SMS and RCS, in small windows inspired by Google Talk.**
+
+**Current version: v0.1.0** · [Download for Windows](https://github.com/guilamu/rcstalk/releases/latest) (portable .exe)
+
+![RCSTalk: conversation list, a conversation, a separate group window, a new conversation and an alert](captures/rcstalk.png)
+
+RCSTalk is a native, lightweight portable Windows client for the texts on your Android phone. It talks to
+Google Messages the same way [messages.google.com](https://messages.google.com/web) does,
+so your phone stays the relay. But instead of a browser tab, you get a narrow contact
+list and one small window per conversation.
+
+## Why
+
+Google Talk (2005–2015) got something right that most messaging apps have since lost: a
+compact list on the side of the screen and a small window for each conversation. It gave
+you all the information you need with almost no visual clutter, and it stayed out of
+the way of your actual work. RCSTalk is a nostalgic take on that layout, applied to SMS
+and RCS:
+
+- **Small footprint on screen.** The list is 280 px wide. Conversations open in place
+  or each in its own window, which you can resize, move or pin on top.
+- **Small footprint on the machine.** It is a single native executable written in Rust:
+  no browser engine, no Electron. At rest it uses about **30 MB of memory**, a dozen
+  threads and no CPU (no timers; everything is driven by events).
+- **Nothing more than you need.** The UI has no menus, no sidebar and no stories. It
+  shows names, messages and a reply box.
+
+## Features
+
+- Conversation list with search, unread messages in bold, and "Typing…" indicators.
+  The list updates live and shows the last known list instantly at startup.
+- Conversations in the main window or **one window per conversation** (Google Talk
+  style), with a pin button to keep a window on top.
+- Day separators and message times, sender names in groups, and selectable text.
+  Older messages load on demand.
+- **Images** are shown as thumbnails. **Files** can be opened or saved. **Links** are
+  clickable. You can **send files** with the paper clip or paste an image with Ctrl+V.
+- **New conversation**: search your phone's contacts by name or number.
+- **Alerts** for new messages in the corner of the screen, with a reply box. They also
+  play a sound and flash the taskbar, and each of these can be turned off.
+- **Notification area icon** with an unread badge. Its menu lists recent conversations
+  and has a "Mark all as read" command. RCSTalk can start with Windows, hidden near the
+  clock.
+- Light, dark or system theme. Interface in English, French and Spanish.
+
+<details>
+<summary>All views, light and dark</summary>
+
+![All views, light theme](captures/rcstalk-light.png)
+![All views, dark theme](captures/rcstalk-dark.png)
+
+</details>
+
+## How it works
+
+1. **Pair with your phone.** RCSTalk opens a Google sign-in window, then shows an emoji
+   to tap on your phone, as Messages for web does. (Google removed QR-code pairing in
+   2026.)
+2. Your phone keeps sending and receiving the messages. RCSTalk shows them and sends
+   your replies through it, end to end over Google's Messages for web protocol.
+3. The session is stored in `%APPDATA%\RCSTalk`, **encrypted with Windows DPAPI**, so
+   only your Windows account on this PC can read it. The cached conversation list is
+   encrypted the same way.
+
+The protocol comes from the [`gmessages-proto`](https://crates.io/crates/gmessages-proto)
+library. RCSTalk uses a lightly modified copy in `vendor/`, which adds the BotGuard
+token Google has required since December 2026 (adapted from
+[mautrix-gmessages](https://github.com/mautrix/gmessages)). The UI is built with
+[Slint](https://slint.dev) and uses its software renderer.
+
+**Received files are never run.** A file can only be opened if its type is an image,
+video, audio, PDF or plain text, and its extension comes from that type, never from the
+sender's file name. Anything else can only be saved.
+
+## Install
+
+RCSTalk is a **portable executable**: a single `rcstalk.exe` with no installer and no
+administrator rights needed.
+
+1. Download the zip from the [latest release](https://github.com/guilamu/rcstalk/releases/latest).
+2. Extract `rcstalk.exe` anywhere, for example to a USB stick or a folder of your choice.
+3. Run it.
+
+It needs Windows 10 or 11 and the Microsoft Edge WebView2 runtime, which comes with
+Windows 11 and is only used for the Google sign-in window. Windows SmartScreen may warn
+about an unsigned executable: choose "More info", then "Run anyway".
+
+RCSTalk keeps its settings and encrypted session in `%APPDATA%\RCSTalk`. To remove it,
+turn off "Launch at Windows startup" if you enabled it, then delete `rcstalk.exe` and
+that folder.
+
+## Build
+
+Requires Windows 10 or 11, [Rust](https://rustup.rs) and the MSVC build tools.
+
+```
+cargo build --release
+```
+
+The executable is `target/release/rcstalk.exe`, about 22 MB. The
+release build uses full LTO and takes a few minutes. A demo mode with fictitious data
+(no phone needed) produced the screenshots:
+
+```
+rcstalk --demo [--dark] [--shots <folder>]
+```
+
+## Status and disclaimer
+
+RCSTalk is an early, personal project (v0.1.0). It relies on an unofficial,
+reverse-engineered protocol that Google may change at any time. It is **not affiliated
+with or endorsed by Google**. Google Talk, Google Messages and Android are trademarks
+of Google LLC. Use at your own risk.
+
+## License
+
+[AGPL-3.0](https://www.gnu.org/licenses/agpl-3.0.html), like the `gmessages-proto`
+library it builds on.

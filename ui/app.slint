@@ -1,0 +1,1288 @@
+import { Button, CheckBox, ComboBox, LineEdit, ListView, Palette, ScrollView, SpinBox } from "std-widgets.slint";
+
+export struct ConvItem {
+    id: string,
+    name: string,
+    initials: string,
+    preview: string,
+    time: string,
+    unread: bool,
+    typing: bool,
+}
+
+export struct MsgItem {
+    id: string,
+    // Texte brut (vide : pas de bulle de texte) et le même avec ses liens cliquables.
+    text: string,
+    body: styled-text,
+    // Pièce jointe : "" (aucune), "image" ou "file".
+    kind: string,
+    // Image : vignette chargée ou non, taille d'affichage.
+    has-image: bool,
+    image: image,
+    img-w: length,
+    img-h: length,
+    // Fichier (ou image pas encore reçue) : « Vidéo · 3,2 Mo ».
+    file: string,
+    // Peut s'ouvrir dans l'application de Windows (sinon seulement « Enregistrer »).
+    can-open: bool,
+    ours: bool,
+    notice: bool,
+    meta: string,
+    // Heure, sur le dernier message d'une suite (même côté, moins de 5 min d'écart).
+    time: string,
+    // Date affichée au-dessus du premier message de chaque jour.
+    day: string,
+}
+
+export struct ContactItem {
+    name: string,
+    initials: string,
+    // Numéro tel qu'envoyé au téléphone.
+    number: string,
+    // Numéro tel qu'affiché.
+    label: string,
+}
+
+// Réglages, partagés par la vue Paramètres de la fenêtre principale et la fenêtre séparée.
+export global Prefs {
+    in-out property <bool> conversations-in-windows;
+    in-out property <bool> start-with-windows;
+    in-out property <bool> start-in-tray;
+    in-out property <bool> tray-enabled;
+    in-out property <bool> monochrome-icon;
+    in-out property <bool> unread-dot;
+    in-out property <bool> hide-from-taskbar;
+    in-out property <bool> popup-enabled;
+    in-out property <int> popup-seconds;
+    in-out property <bool> hide-notification-content;
+    in-out property <bool> sound;
+    in-out property <bool> taskbar-flash;
+    // Numéro de version, affiché au bas des Paramètres.
+    in property <string> version;
+    in property <bool> paired;
+    in-out property <bool> confirm-unpair;
+    // Rang dans les listes des Paramètres : langue (en, fr, es), thème (Windows, clair, sombre).
+    in-out property <int> language;
+    in-out property <int> theme;
+    callback changed();
+    callback unpair();
+}
+
+global Theme {
+    out property <bool> dark: Palette.color-scheme == ColorScheme.dark;
+    // Rouge d'erreur lisible sur les deux thèmes.
+    out property <color> error: dark ? #ff99a4 : #c42b1c;
+    out property <color> muted: Palette.foreground.with-alpha(0.70);
+    out property <color> hover: Palette.foreground.with-alpha(0.07);
+    out property <color> pressed: Palette.foreground.with-alpha(0.04);
+}
+
+component Separator inherits Rectangle {
+    height: 1px;
+    background: Palette.border;
+}
+
+component Muted inherits Text {
+    font-size: 12px;
+    color: Theme.muted;
+}
+
+component Avatar inherits Rectangle {
+    in property <string> initials;
+    in property <length> size: 32px;
+    width: size;
+    height: size;
+    border-radius: size / 2;
+    background: Palette.foreground.with-alpha(0.12);
+    Text {
+        text: root.initials;
+        color: Palette.foreground;
+        font-size: root.size * 0.38;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+// Bouton carré à icône seule, icône centrée (le Button fluent réserve la place d'un texte).
+component IconButton inherits Rectangle {
+    in property <image> icon;
+    in property <string> label;
+    in property <length> icon-size: 16px;
+    in property <bool> enabled: true;
+    // État « actif » d'un bouton bascule (épingle).
+    in property <bool> active;
+    callback clicked();
+    width: 32px;
+    height: 32px;
+    border-radius: 4px;
+    background: root.active ? Palette.accent-background.with-alpha(0.25)
+        : !root.enabled ? transparent
+        : touch.pressed ? Theme.pressed
+        : touch.has-hover ? Theme.hover : transparent;
+    opacity: root.enabled ? 1.0 : 0.4;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+    touch := TouchArea {
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+    }
+    Image {
+        source: root.icon;
+        width: root.icon-size;
+        height: root.icon-size;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        colorize: root.active ? Palette.accent-background : Palette.foreground;
+    }
+}
+
+// Barre du haut, la même pour toutes les vues, suivie d'un filet.
+component Header inherits VerticalLayout {
+    HorizontalLayout {
+        height: 44px;
+        padding-left: 8px;
+        padding-right: 8px;
+        padding-top: 6px;
+        padding-bottom: 6px;
+        spacing: 6px;
+        @children
+    }
+    Separator { }
+}
+
+component HeaderTitle inherits Text {
+    font-size: 14px;
+    font-weight: 600;
+    vertical-alignment: center;
+    overflow: elide;
+    horizontal-stretch: 1;
+}
+
+component ConvRow inherits Rectangle {
+    in property <ConvItem> item;
+    callback clicked();
+    height: 56px;
+    touch := TouchArea {
+        clicked => { root.clicked(); }
+    }
+    Rectangle {
+        x: 4px;
+        width: parent.width - 8px;
+        border-radius: 4px;
+        background: touch.pressed ? Theme.pressed : touch.has-hover ? Theme.hover : transparent;
+    }
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 10px;
+        VerticalLayout {
+            alignment: center;
+            Avatar {
+                initials: root.item.initials;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 3px;
+            horizontal-stretch: 1;
+            HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: root.item.name;
+                    font-size: 14px;
+                    font-weight: root.item.unread ? 700 : 400;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                }
+                Text {
+                    text: root.item.time;
+                    font-size: 12px;
+                    color: root.item.unread ? Palette.accent-background : Theme.muted;
+                    vertical-alignment: center;
+                }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: root.item.typing ? @tr("Typing…") : root.item.preview;
+                    font-size: 12px;
+                    font-weight: root.item.unread ? 600 : 400;
+                    color: root.item.typing ? Palette.accent-background
+                        : root.item.unread ? Palette.foreground.with-alpha(0.9) : Theme.muted;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                }
+                if root.item.unread: VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 8px;
+                        height: 8px;
+                        border-radius: 4px;
+                        background: Palette.accent-background;
+                    }
+                }
+            }
+        }
+    }
+}
+
+component ContactRow inherits Rectangle {
+    in property <ContactItem> item;
+    callback clicked();
+    height: 48px;
+    touch := TouchArea {
+        clicked => { root.clicked(); }
+    }
+    Rectangle {
+        x: 4px;
+        width: parent.width - 8px;
+        border-radius: 4px;
+        background: touch.pressed ? Theme.pressed : touch.has-hover ? Theme.hover : transparent;
+    }
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 10px;
+        VerticalLayout {
+            alignment: center;
+            Avatar {
+                initials: root.item.initials;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            horizontal-stretch: 1;
+            Text {
+                text: root.item.name;
+                font-size: 14px;
+                overflow: elide;
+            }
+            if root.item.label != "": Muted {
+                text: root.item.label;
+                overflow: elide;
+            }
+        }
+    }
+}
+
+// Une conversation : dans sa propre fenêtre ou à la place de la liste.
+component ChatPane inherits Rectangle {
+    in property <string> name;
+    in property <[MsgItem]> messages;
+    in property <bool> typing;
+    in property <string> typing-label;
+    in property <string> error;
+    in property <bool> read-only;
+    in property <bool> show-back;
+    in property <bool> show-pin;
+    // Rust l'incrémente pour faire défiler jusqu'en bas.
+    in property <int> scroll-tick;
+    // Des messages plus anciens restent à charger.
+    in property <bool> has-older;
+    in property <bool> loading-older;
+    // Rust l'incrémente une fois les messages plus anciens ajoutés en haut.
+    in property <int> older-tick;
+    in-out property <string> draft;
+    in-out property <bool> pinned;
+
+    // Envoi d'un fichier en cours, etc. (texte discret, pas une erreur).
+    in property <string> info;
+
+    callback send(string);
+    callback back();
+    callback load-older();
+    callback open-link(string);
+    callback open-media(string);
+    callback save-media(string);
+    callback attach();
+    // Ctrl+V : vrai si une image du presse-papiers a été prise (sinon collage normal).
+    callback paste-image() -> bool;
+    // Largeur maximale d'une image (elle suit celle de la fenêtre) : Rust refait les
+    // vignettes à cette taille, le rendu logiciel ne lissant pas une image réduite.
+    callback image-width(length);
+    property <length> image-max: lv.visible-width * 0.8 - 24px;
+
+    init => {
+        root.image-width(root.image-max);
+    }
+
+    changed image-max => {
+        root.image-width(self.image-max);
+    }
+
+    // Distance entre le haut de la vue et le bas du contenu, prise au clic sur « Charger plus » :
+    // les messages ajoutés au-dessus ne font pas bouger ce qu'on lisait.
+    property <length> gap-to-end;
+
+    public function scroll-to-end() {
+        lv.content-y = min(0px, lv.visible-height - lv.content-height);
+    }
+
+    changed scroll-tick => {
+        self.scroll-to-end();
+    }
+
+    changed older-tick => {
+        lv.content-y = max(min(0px, lv.visible-height - lv.content-height), min(0px, root.gap-to-end - lv.content-height));
+    }
+
+    VerticalLayout {
+        Header {
+            if root.show-back: IconButton {
+                icon: @image-url("icons/back.svg");
+                label: @tr("Back to the list");
+                clicked => { root.back(); }
+            }
+            HeaderTitle {
+                text: root.name;
+            }
+            if root.show-pin: IconButton {
+                icon: @image-url("icons/pin.svg");
+                active: root.pinned;
+                label: root.pinned ? @tr("Stop keeping on top") : @tr("Keep on top");
+                clicked => { root.pinned = !root.pinned; }
+            }
+        }
+        // ScrollView plutôt que ListView : hauteur exacte des bulles, défilement fiable jusqu'en bas.
+        lv := ScrollView {
+            vertical-stretch: 1;
+            VerticalLayout {
+                padding-top: 6px;
+                padding-bottom: 6px;
+                if root.has-older: HorizontalLayout {
+                    alignment: center;
+                    padding-bottom: 4px;
+                    Button {
+                        text: root.loading-older ? @tr("Loading…") : @tr("Load earlier messages");
+                        enabled: !root.loading-older;
+                        clicked => {
+                            root.gap-to-end = lv.content-height + lv.content-y;
+                            root.load-older();
+                        }
+                    }
+                }
+                for m in root.messages: VerticalLayout {
+                // Plus d'espace au-dessus qu'au-dessous : la date va avec les messages qui suivent.
+                if m.day != "": VerticalLayout {
+                    padding-top: 14px;
+                    padding-bottom: 4px;
+                    Text {
+                        text: m.day;
+                        font-size: 12px;
+                        font-weight: 600;
+                        color: Theme.muted;
+                        horizontal-alignment: center;
+                    }
+                }
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 14px;
+                    padding-top: 3px;
+                    padding-bottom: 3px;
+                    alignment: m.notice ? center : (m.ours ? end : start);
+                    VerticalLayout {
+                        spacing: 3px;
+                        max-width: lv.visible-width * 0.8;
+                        // Image : un clic l'ouvre ; bouton « Enregistrer » dans le coin.
+                        // Réduite (proportions gardées) dans une fenêtre étroite.
+                        if m.kind == "image": Rectangle {
+                            width: min(m.img-w, lv.visible-width * 0.8 - 24px);
+                            height: m.img-w > 0 ? m.img-h * self.width / m.img-w : m.img-h;
+                            border-radius: 8px;
+                            clip: true;
+                            background: Palette.alternate-background;
+                            img-touch := TouchArea {
+                                mouse-cursor: m.can-open ? pointer : default;
+                                clicked => {
+                                    if m.can-open {
+                                        root.open-media(m.id);
+                                    }
+                                }
+                            }
+                            if m.has-image: Image {
+                                source: m.image;
+                                width: parent.width;
+                                height: parent.height;
+                                image-fit: cover;
+                                accessible-role: image;
+                                accessible-label: @tr("Image");
+                            }
+                            if !m.has-image: Muted {
+                                text: m.file;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                                wrap: word-wrap;
+                            }
+                            Rectangle {
+                                x: parent.width - self.width - 4px;
+                                y: parent.height - self.height - 4px;
+                                width: 28px;
+                                height: 28px;
+                                border-radius: 4px;
+                                background: Palette.background.with-alpha(0.85);
+                                IconButton {
+                                    width: 28px;
+                                    height: 28px;
+                                    icon-size: 16px;
+                                    icon: @image-url("icons/save.svg");
+                                    label: @tr("Save");
+                                    clicked => { root.save-media(m.id); }
+                                }
+                            }
+                        }
+                        // Autre pièce jointe : nom et taille (un clic l'ouvre, types sans danger
+                        // seulement), bouton « Enregistrer ».
+                        if m.kind == "file": Rectangle {
+                            border-radius: 8px;
+                            background: m.ours ? Palette.accent-background : Palette.alternate-background;
+                            HorizontalLayout {
+                                padding-left: 8px;
+                                padding-right: 4px;
+                                padding-top: 4px;
+                                padding-bottom: 4px;
+                                spacing: 6px;
+                                Rectangle {
+                                    horizontal-stretch: 1;
+                                    min-width: 60px;
+                                    file-touch := TouchArea {
+                                        mouse-cursor: m.can-open ? pointer : default;
+                                        clicked => {
+                                            if m.can-open {
+                                                root.open-media(m.id);
+                                            }
+                                        }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 6px;
+                                        VerticalLayout {
+                                            alignment: center;
+                                            Image {
+                                                source: @image-url("icons/file.svg");
+                                                width: 20px;
+                                                height: 20px;
+                                                colorize: m.ours ? Palette.accent-foreground : Palette.alternate-foreground;
+                                            }
+                                        }
+                                        Text {
+                                            text: m.file;
+                                            font-size: 13px;
+                                            color: m.ours ? Palette.accent-foreground : Palette.alternate-foreground;
+                                            vertical-alignment: center;
+                                            overflow: elide;
+                                            horizontal-stretch: 1;
+                                            // Ouvrable : en gras au survol.
+                                            font-weight: m.can-open && file-touch.has-hover ? 600 : 400;
+                                            accessible-role: button;
+                                            accessible-label: m.can-open ? @tr("Open") + " " + m.file : m.file;
+                                            accessible-action-default => {
+                                                if m.can-open {
+                                                    root.open-media(m.id);
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                IconButton {
+                                    width: 28px;
+                                    height: 28px;
+                                    icon-size: 16px;
+                                    icon: @image-url("icons/save.svg");
+                                    label: @tr("Save");
+                                    clicked => { root.save-media(m.id); }
+                                }
+                            }
+                        }
+                        if m.text != "": Rectangle {
+                            border-radius: 8px;
+                            background: m.notice ? transparent : (m.ours ? Palette.accent-background : Palette.alternate-background);
+                            HorizontalLayout {
+                                padding-left: 11px;
+                                padding-right: 11px;
+                                padding-top: 7px;
+                                padding-bottom: 7px;
+                                // Avis système : TextInput en lecture seule, centré, en italique.
+                                if m.notice: TextInput {
+                                    text: m.text;
+                                    read-only: true;
+                                    wrap: word-wrap;
+                                    font-italic: true;
+                                    horizontal-alignment: center;
+                                    color: Theme.muted;
+                                    selection-background-color: Palette.accent-background;
+                                    selection-foreground-color: Palette.accent-foreground;
+                                }
+                                // Message : liens cliquables, texte sélectionnable (codes, adresses).
+                                // Dans une mise en page, Slint calcule la hauteur d'un texte à la
+                                // ligne pour la largeur de son mot le plus long (grand vide sous les
+                                // longs messages qui contiennent une adresse web). Hors mise en page,
+                                // elle suit la largeur réelle : le Rectangle a donc une taille
+                                // explicite, largeur choisie puis hauteur calculée pour elle.
+                                if !m.notice: Rectangle {
+                                    width: min(st.preferred-width, lv.visible-width * 0.8 - 22px);
+                                    height: st.preferred-height;
+                                    st := StyledText {
+                                    x: 0;
+                                    y: 0;
+                                    width: parent.width;
+                                    height: parent.height;
+                                    text: m.body;
+                                    selectable: true;
+                                    default-color: m.ours ? Palette.accent-foreground : Palette.alternate-foreground;
+                                    link-color: m.ours ? Palette.accent-foreground : (Theme.dark ? #99ebff : #005fb8);
+                                    selection-background-color: m.ours ? Palette.accent-foreground.with-alpha(0.35) : Palette.accent-background;
+                                    selection-foreground-color: Palette.accent-foreground;
+                                    link-clicked(l) => { root.open-link(l); }
+                                    }
+                                }
+                            }
+                        }
+                        if m.meta != "" || m.time != "": HorizontalLayout {
+                            alignment: m.ours ? end : start;
+                            spacing: 6px;
+                            if m.meta != "": Muted {
+                                text: m.meta;
+                            }
+                            if m.time != "": Muted {
+                                text: m.time;
+                            }
+                        }
+                    }
+                }
+                }
+            }
+        }
+        if root.error != "": HorizontalLayout {
+            padding-left: 10px;
+            padding-right: 10px;
+            padding-top: 6px;
+            padding-bottom: 6px;
+            Text {
+                text: root.error;
+                font-size: 12px;
+                color: Theme.error;
+                wrap: word-wrap;
+            }
+        }
+        if root.info != "": HorizontalLayout {
+            padding-left: 10px;
+            padding-right: 10px;
+            padding-top: 4px;
+            padding-bottom: 4px;
+            Muted {
+                text: root.info;
+                wrap: word-wrap;
+            }
+        }
+        if root.typing: HorizontalLayout {
+            height: 22px;
+            padding-left: 10px;
+            padding-right: 10px;
+            Muted {
+                text: root.typing-label;
+                font-italic: true;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+        Separator { }
+        HorizontalLayout {
+            padding: 8px;
+            spacing: 6px;
+            IconButton {
+                icon: @image-url("icons/attach.svg");
+                label: @tr("Attach a file");
+                enabled: !root.read-only;
+                clicked => { root.attach(); }
+            }
+            // Ctrl+V d'une image : envoyée telle quelle ; sinon le collage normal du texte.
+            FocusScope {
+                horizontal-stretch: 1;
+                focus-on-click: false;
+                focus-on-tab-navigation: false;
+                capture-key-pressed(e) => {
+                    if !root.read-only && e.modifiers.control && (e.text == "v" || e.text == "V") {
+                        if root.paste-image() {
+                            return accept;
+                        }
+                    }
+                    reject
+                }
+                HorizontalLayout {
+                input := LineEdit {
+                    enabled: !root.read-only;
+                    placeholder-text: root.read-only ? @tr("Cannot reply") : @tr("Message");
+                    text <=> root.draft;
+                    accepted(t) => { root.send(t); }
+                    init => {
+                        if !root.read-only {
+                            self.focus();
+                        }
+                    }
+                }
+                }
+            }
+            IconButton {
+                icon: @image-url("icons/send.svg");
+                label: @tr("Send");
+                enabled: !root.read-only && root.draft != "";
+                clicked => { root.send(root.draft); }
+            }
+        }
+    }
+}
+
+// Case à cocher d'un réglage, éventuellement avec une précision dessous.
+component PrefCheck inherits VerticalLayout {
+    in property <string> text;
+    in property <string> note;
+    in property <bool> enabled: true;
+    in-out property <bool> checked;
+    spacing: 2px;
+    CheckBox {
+        text: root.text;
+        enabled: root.enabled;
+        checked <=> root.checked;
+        toggled => { Prefs.changed(); }
+    }
+    if root.note != "": HorizontalLayout {
+        padding-left: 28px;
+        Muted {
+            text: root.note;
+            wrap: word-wrap;
+        }
+    }
+}
+
+component SectionTitle inherits Text {
+    font-size: 13px;
+    font-weight: 600;
+}
+
+// Réglages dépendants d'une case : en retrait, estompés quand elle est décochée.
+component SubPrefs inherits Rectangle {
+    in property <bool> active;
+    opacity: root.active ? 1.0 : 0.42;
+    VerticalLayout {
+        padding-left: 28px;
+        spacing: 8px;
+        @children
+    }
+}
+
+component SettingsPane inherits Rectangle {
+    in property <bool> show-back;
+    callback back();
+
+    VerticalLayout {
+        Header {
+            if root.show-back: IconButton {
+                icon: @image-url("icons/back.svg");
+                label: @tr("Back to the list");
+                clicked => { root.back(); }
+            }
+            HeaderTitle {
+                text: @tr("Settings");
+            }
+        }
+        sv := ScrollView {
+            vertical-stretch: 1;
+            VerticalLayout {
+                width: sv.visible-width;
+                padding: 12px;
+                padding-right: 16px;
+                spacing: 16px;
+
+                VerticalLayout {
+                    spacing: 8px;
+                    SectionTitle {
+                        text: @tr("Appearance");
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text {
+                            text: @tr("Language");
+                            vertical-alignment: center;
+                            width: 30%;
+                        }
+                        ComboBox {
+                            model: ["English", "Français", "Español"];
+                            current-index <=> Prefs.language;
+                            selected => { Prefs.changed(); }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text {
+                            text: @tr("Theme");
+                            vertical-alignment: center;
+                            width: 30%;
+                        }
+                        ComboBox {
+                            model: [@tr("System"), @tr("Light"), @tr("Dark")];
+                            current-index <=> Prefs.theme;
+                            selected => { Prefs.changed(); }
+                        }
+                    }
+                }
+                Separator { }
+
+                VerticalLayout {
+                    spacing: 8px;
+                    SectionTitle {
+                        text: @tr("Windows");
+                    }
+                    PrefCheck {
+                        text: @tr("One window per conversation");
+                        checked <=> Prefs.conversations-in-windows;
+                    }
+                    PrefCheck {
+                        text: @tr("Launch at Windows startup");
+                        checked <=> Prefs.start-with-windows;
+                    }
+                }
+                Separator { }
+
+                VerticalLayout {
+                    spacing: 8px;
+                    SectionTitle {
+                        text: @tr("Notification area");
+                    }
+                    PrefCheck {
+                        text: @tr("Show icon");
+                        note: @tr("Closing the window keeps RCSTalk running near the clock.");
+                        checked <=> Prefs.tray-enabled;
+                    }
+                    SubPrefs {
+                        active: Prefs.tray-enabled;
+                        PrefCheck {
+                            text: @tr("Start in the background");
+                            enabled: Prefs.tray-enabled;
+                            checked <=> Prefs.start-in-tray;
+                        }
+                        PrefCheck {
+                            text: @tr("Hide from the taskbar");
+                            enabled: Prefs.tray-enabled;
+                            checked <=> Prefs.hide-from-taskbar;
+                        }
+                        PrefCheck {
+                            text: @tr("Monochrome icon");
+                            enabled: Prefs.tray-enabled;
+                            checked <=> Prefs.monochrome-icon;
+                        }
+                        PrefCheck {
+                            text: @tr("Unread badge");
+                            enabled: Prefs.tray-enabled;
+                            checked <=> Prefs.unread-dot;
+                        }
+                    }
+                }
+                Separator { }
+
+                VerticalLayout {
+                    spacing: 8px;
+                    SectionTitle {
+                        text: @tr("Notifications");
+                    }
+                    PrefCheck {
+                        text: @tr("Show an on-screen alert");
+                        checked <=> Prefs.popup-enabled;
+                    }
+                    SubPrefs {
+                        active: Prefs.popup-enabled;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Text {
+                                text: @tr("Display time (s)");
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                            }
+                            SpinBox {
+                                width: 96px;
+                                horizontal-stretch: 0;
+                                enabled: Prefs.popup-enabled;
+                                minimum: 3;
+                                maximum: 60;
+                                value <=> Prefs.popup-seconds;
+                                edited(v) => { Prefs.changed(); }
+                            }
+                        }
+                        PrefCheck {
+                            text: @tr("Hide sender and content");
+                            enabled: Prefs.popup-enabled;
+                            checked <=> Prefs.hide-notification-content;
+                        }
+                    }
+                    PrefCheck {
+                        text: @tr("Play a sound");
+                        checked <=> Prefs.sound;
+                    }
+                    PrefCheck {
+                        text: @tr("Flash in the taskbar");
+                        checked <=> Prefs.taskbar-flash;
+                    }
+                }
+
+                if Prefs.paired: Separator { }
+                if Prefs.paired: VerticalLayout {
+                    spacing: 8px;
+                    SectionTitle {
+                        text: @tr("Phone");
+                    }
+                    if !Prefs.confirm-unpair: HorizontalLayout {
+                        alignment: start;
+                        Button {
+                            text: @tr("Unpair the phone…");
+                            clicked => { Prefs.confirm-unpair = true; }
+                        }
+                    }
+                    if Prefs.confirm-unpair: Text {
+                        text: @tr("RCSTalk will no longer receive your messages. You will have to pair the phone again.");
+                        wrap: word-wrap;
+                    }
+                    if Prefs.confirm-unpair: HorizontalLayout {
+                        alignment: start;
+                        spacing: 8px;
+                        Button {
+                            text: @tr("Unpair");
+                            clicked => {
+                                Prefs.confirm-unpair = false;
+                                Prefs.unpair();
+                            }
+                        }
+                        Button {
+                            text: @tr("Cancel");
+                            clicked => { Prefs.confirm-unpair = false; }
+                        }
+                    }
+                }
+
+                Separator { }
+                Muted {
+                    text: "RCSTalk " + Prefs.version;
+                }
+            }
+        }
+    }
+}
+
+export component MainWindow inherits Window {
+    // Thème choisi dans les Paramètres (sinon celui de Windows).
+    public function set-dark(dark: bool) {
+        Palette.color-scheme = dark ? ColorScheme.dark : ColorScheme.light;
+    }
+    title: "RCSTalk";
+    icon: @image-url("icons/app.svg");
+    preferred-width: 300px;
+    preferred-height: 560px;
+    min-width: 280px;
+    min-height: 440px;
+
+    // "choose", "emoji", "connecting", "ready", "error"
+    in property <string> state: "connecting";
+    // Dans l'état "ready" : "list", "chat" (conversation à la place de la liste), "new", "settings".
+    in property <string> view: "list";
+    in property <string> emoji;
+    in property <image> emoji-image;
+    in property <bool> has-emoji-image;
+    in property <string> status-text;
+    in property <[ConvItem]> conversations;
+    in-out property <string> filter;
+
+    // Conversation affichée dans la fenêtre principale.
+    in property <string> chat-name;
+    in property <[MsgItem]> chat-messages;
+    in property <bool> chat-typing;
+    in property <string> chat-typing-label;
+    in property <string> chat-error;
+    in property <bool> chat-read-only;
+    in property <int> chat-scroll-tick;
+    in property <bool> chat-has-older;
+    in property <bool> chat-loading-older;
+    in property <int> chat-older-tick;
+    in-out property <string> chat-draft;
+    in property <string> chat-info;
+
+    // Nouvelle conversation.
+    in-out property <string> new-query;
+    in property <[ContactItem]> contacts;
+    in property <string> new-status;
+
+    callback open-conversation(string);
+    callback filter-changed(string);
+    callback retry(bool);
+    callback pair();
+    callback chat-send(string);
+    callback chat-back();
+    callback chat-load-older();
+    callback chat-open-link(string);
+    callback chat-open-media(string);
+    callback chat-save-media(string);
+    callback chat-attach();
+    callback chat-paste-image() -> bool;
+    callback chat-image-width(length);
+    callback new-conversation();
+    callback new-query-changed(string);
+    callback start-conversation(string);
+    callback new-accepted();
+    callback back-to-list();
+    callback open-settings();
+
+    VerticalLayout {
+        if root.state == "choose": VerticalLayout {
+            padding: 24px;
+            spacing: 12px;
+            alignment: center;
+            Text {
+                text: @tr("Pair the phone");
+                font-size: 16px;
+                font-weight: 600;
+                horizontal-alignment: center;
+            }
+            Text {
+                text: @tr("Sign in to the Google account used by Messages, then confirm on your phone.");
+                font-size: 13px;
+                color: Theme.muted;
+                wrap: word-wrap;
+                horizontal-alignment: center;
+            }
+            Button {
+                text: @tr("Sign in with Google");
+                primary: true;
+                clicked => { root.pair(); }
+            }
+        }
+
+        if root.state == "emoji": VerticalLayout {
+            padding: 24px;
+            spacing: 12px;
+            alignment: center;
+            Text {
+                text: @tr("On your phone, tap this emoji:");
+                wrap: word-wrap;
+                horizontal-alignment: center;
+            }
+            if root.has-emoji-image: HorizontalLayout {
+                alignment: center;
+                Image {
+                    source: root.emoji-image;
+                    width: 96px;
+                    height: 96px;
+                }
+            }
+            if !root.has-emoji-image: Text {
+                text: root.emoji;
+                font-size: 72px;
+                horizontal-alignment: center;
+            }
+            Muted {
+                text: root.status-text;
+                wrap: word-wrap;
+                horizontal-alignment: center;
+            }
+        }
+
+        if root.state == "ready" && root.view == "list": VerticalLayout {
+            vertical-stretch: 1;
+            Header {
+                LineEdit {
+                    horizontal-stretch: 1;
+                    placeholder-text: @tr("Search");
+                    text <=> root.filter;
+                    edited(t) => { root.filter-changed(t); }
+                }
+                IconButton {
+                    icon: @image-url("icons/plus.svg");
+                    label: @tr("New conversation");
+                    clicked => { root.new-conversation(); }
+                }
+                IconButton {
+                    icon: @image-url("icons/settings.svg");
+                    label: @tr("Settings");
+                    clicked => { root.open-settings(); }
+                }
+            }
+            ListView {
+                vertical-stretch: 1;
+                for c in root.conversations: ConvRow {
+                    item: c;
+                    clicked => { root.open-conversation(c.id); }
+                }
+            }
+        }
+
+        if root.state == "ready" && root.view == "chat": ChatPane {
+            vertical-stretch: 1;
+            show-back: true;
+            show-pin: false;
+            name: root.chat-name;
+            messages: root.chat-messages;
+            typing: root.chat-typing;
+            typing-label: root.chat-typing-label;
+            error: root.chat-error;
+            read-only: root.chat-read-only;
+            scroll-tick: root.chat-scroll-tick;
+            has-older: root.chat-has-older;
+            loading-older: root.chat-loading-older;
+            older-tick: root.chat-older-tick;
+            info: root.chat-info;
+            draft <=> root.chat-draft;
+            send(t) => { root.chat-send(t); }
+            back => { root.chat-back(); }
+            load-older => { root.chat-load-older(); }
+            open-link(l) => { root.chat-open-link(l); }
+            open-media(id) => { root.chat-open-media(id); }
+            save-media(id) => { root.chat-save-media(id); }
+            attach => { root.chat-attach(); }
+            paste-image => { return root.chat-paste-image(); }
+            image-width(w) => { root.chat-image-width(w); }
+        }
+
+        if root.state == "ready" && root.view == "new": VerticalLayout {
+            vertical-stretch: 1;
+            Header {
+                IconButton {
+                    icon: @image-url("icons/back.svg");
+                    label: @tr("Back to the list");
+                    clicked => { root.back-to-list(); }
+                }
+                HeaderTitle {
+                    text: @tr("New conversation");
+                }
+            }
+            HorizontalLayout {
+                padding: 8px;
+                LineEdit {
+                    placeholder-text: @tr("Name or number");
+                    text <=> root.new-query;
+                    edited(t) => { root.new-query-changed(t); }
+                    accepted => { root.new-accepted(); }
+                    init => { self.focus(); }
+                }
+            }
+            if root.new-status != "": HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                padding-bottom: 6px;
+                Muted {
+                    text: root.new-status;
+                    wrap: word-wrap;
+                }
+            }
+            ListView {
+                vertical-stretch: 1;
+                for c in root.contacts: ContactRow {
+                    item: c;
+                    clicked => { root.start-conversation(c.number); }
+                }
+            }
+        }
+
+        if root.state == "ready" && root.view == "settings": SettingsPane {
+            vertical-stretch: 1;
+            show-back: true;
+            back => { root.back-to-list(); }
+        }
+
+        if root.state == "ready" && root.status-text != "": VerticalLayout {
+            Separator { }
+            HorizontalLayout {
+                height: 24px;
+                padding-left: 10px;
+                padding-right: 10px;
+                Muted {
+                    text: root.status-text;
+                    overflow: elide;
+                    vertical-alignment: center;
+                    horizontal-alignment: center;
+                }
+            }
+        }
+
+        if root.state == "connecting" || root.state == "error": VerticalLayout {
+            padding: 24px;
+            spacing: 16px;
+            alignment: center;
+            Text {
+                text: root.status-text;
+                color: root.state == "error" ? Theme.error : Palette.foreground;
+                wrap: word-wrap;
+                horizontal-alignment: center;
+            }
+            if root.state == "error": VerticalLayout {
+                spacing: 8px;
+                Button {
+                    text: @tr("Retry");
+                    primary: true;
+                    clicked => { root.retry(false); }
+                }
+                Button {
+                    text: @tr("Pair again");
+                    clicked => { root.retry(true); }
+                }
+            }
+        }
+    }
+}
+
+export component ChatWindow inherits Window {
+    // Thème choisi dans les Paramètres (sinon celui de Windows).
+    public function set-dark(dark: bool) {
+        Palette.color-scheme = dark ? ColorScheme.dark : ColorScheme.light;
+    }
+    in property <string> name;
+    in property <[MsgItem]> messages;
+    in property <bool> typing;
+    in property <string> typing-label;
+    in property <string> error;
+    in property <bool> read-only;
+    in property <int> scroll-tick;
+    in property <bool> has-older;
+    in property <bool> loading-older;
+    in property <int> older-tick;
+    in-out property <string> draft;
+    in-out property <bool> pinned;
+    in property <string> info;
+
+    callback send(string);
+    callback load-older();
+    callback open-link(string);
+    callback open-media(string);
+    callback save-media(string);
+    callback attach();
+    callback paste-image() -> bool;
+    callback image-width(length);
+
+    title: root.name;
+    icon: @image-url("icons/app.svg");
+    preferred-width: 340px;
+    preferred-height: 460px;
+    min-width: 260px;
+    min-height: 240px;
+    always-on-top: root.pinned;
+
+    ChatPane {
+        show-back: false;
+        show-pin: true;
+        name: root.name;
+        messages: root.messages;
+        typing: root.typing;
+        typing-label: root.typing-label;
+        error: root.error;
+        read-only: root.read-only;
+        scroll-tick: root.scroll-tick;
+        has-older: root.has-older;
+        loading-older: root.loading-older;
+        older-tick: root.older-tick;
+        draft <=> root.draft;
+        pinned <=> root.pinned;
+        info: root.info;
+        send(t) => { root.send(t); }
+        load-older => { root.load-older(); }
+        open-link(l) => { root.open-link(l); }
+        open-media(id) => { root.open-media(id); }
+        save-media(id) => { root.save-media(id); }
+        attach => { root.attach(); }
+        paste-image => { return root.paste-image(); }
+        image-width(w) => { root.image-width(w); }
+    }
+}
+
+// Paramètres en fenêtre séparée (quand les conversations s'ouvrent chacune dans la leur).
+export component SettingsWindow inherits Window {
+    // Thème choisi dans les Paramètres (sinon celui de Windows).
+    public function set-dark(dark: bool) {
+        Palette.color-scheme = dark ? ColorScheme.dark : ColorScheme.light;
+    }
+    title: @tr("Settings");
+    icon: @image-url("icons/app.svg");
+    preferred-width: 320px;
+    preferred-height: 600px;
+    min-width: 280px;
+    min-height: 300px;
+    SettingsPane {
+        show-back: false;
+    }
+}
+
+// Alerte de nouveau message, dans le coin de l'écran.
+export component AlertWindow inherits Window {
+    // Thème choisi dans les Paramètres (sinon celui de Windows).
+    public function set-dark(dark: bool) {
+        Palette.color-scheme = dark ? ColorScheme.dark : ColorScheme.light;
+    }
+    no-frame: true;
+    always-on-top: true;
+    width: 320px;
+    title: "RCSTalk";
+    icon: @image-url("icons/app.svg");
+
+    in property <string> name;
+    in property <string> text;
+    in property <bool> can-reply;
+    in-out property <string> draft;
+    // La souris est dessus ou une réponse est en cours : ne pas fermer.
+    out property <bool> busy: area.has-hover || root.draft != "";
+
+    callback open();
+    callback dismiss();
+    callback reply(string);
+
+    Rectangle {
+        background: Palette.background;
+        border-width: 1px;
+        border-color: Palette.border;
+        area := TouchArea {
+            clicked => { root.open(); }
+        }
+        VerticalLayout {
+            padding: 12px;
+            spacing: 8px;
+            HorizontalLayout {
+                spacing: 6px;
+                Text {
+                    text: root.name;
+                    font-size: 14px;
+                    font-weight: 600;
+                    overflow: elide;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
+                IconButton {
+                    icon: @image-url("icons/close.svg");
+                    label: @tr("Close");
+                    width: 28px;
+                    height: 28px;
+                    icon-size: 14px;
+                    clicked => { root.dismiss(); }
+                }
+            }
+            Text {
+                text: root.text;
+                font-size: 13px;
+                color: Palette.foreground.with-alpha(0.82);
+                wrap: word-wrap;
+                overflow: elide;
+                max-height: 54px;
+            }
+            if root.can-reply: HorizontalLayout {
+                spacing: 6px;
+                LineEdit {
+                    horizontal-stretch: 1;
+                    placeholder-text: @tr("Reply");
+                    text <=> root.draft;
+                    accepted(t) => { root.reply(t); }
+                }
+                IconButton {
+                    icon: @image-url("icons/send.svg");
+                    label: @tr("Send");
+                    enabled: root.draft != "";
+                    clicked => { root.reply(root.draft); }
+                }
+            }
+        }
+    }
+}

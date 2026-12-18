@@ -1,0 +1,363 @@
+//! Pièces jointes : vignettes des images, noms de fichiers sûrs, types MIME, presse-papiers,
+//! et texte des bulles avec liens cliquables.
+
+use std::path::{Path, PathBuf};
+
+use slint::{Rgba8Pixel, SharedPixelBuffer};
+
+/// Taille d'affichage maximale, en points.
+pub const SHOW_MAX_W: f32 = 240.0;
+pub const SHOW_MAX_H: f32 = 320.0;
+/// Limite d'un fichier envoyé (le téléphone refuse au-delà, MMS compris il réduit les images).
+pub const SEND_MAX_BYTES: u64 = 100 << 20;
+
+/// Vignette prête à afficher : pixels, et taille d'affichage en points.
+pub struct Thumbnail {
+    pub pixels: SharedPixelBuffer<Rgba8Pixel>,
+    pub width: f32,
+    pub height: f32,
+}
+
+/// Décode une image et la réduit exactement à sa taille d'affichage × `scale` (facteur
+/// d'échelle de l'écran) : le rendu logiciel de Slint n'a plus à la redimensionner (il le
+/// fait sans lissage). Appelé hors du fil de l'interface.
+pub fn thumbnail(bytes: &[u8], scale: f32) -> Option<Thumbnail> {
+    let img = image::load_from_memory(bytes).ok()?;
+    let (w, h) = display_size(img.width() as f32, img.height() as f32);
+    let scale = if scale.is_finite() && scale > 0.0 { scale.min(4.0) } else { 1.0 };
+    let (pw, ph) = (((w * scale).round() as u32).max(1), ((h * scale).round() as u32).max(1));
+    let img = if (pw, ph) == (img.width(), img.height()) {
+        img
+    } else {
+        img.resize_exact(pw, ph, image::imageops::FilterType::Triangle)
+    };
+    let rgba = img.to_rgba8();
+    let (iw, ih) = rgba.dimensions();
+    Some(Thumbnail {
+        pixels: SharedPixelBuffer::clone_from_slice(rgba.as_raw(), iw, ih),
+        width: w,
+        height: h,
+    })
+}
+
+/// Taille d'affichage (points) d'une image de `w` × `h` pixels.
+pub fn display_size(w: f32, h: f32) -> (f32, f32) {
+    if w <= 0.0 || h <= 0.0 {
+        return (SHOW_MAX_W, SHOW_MAX_W * 0.75);
+    }
+    let scale = (SHOW_MAX_W / w).min(SHOW_MAX_H / h).min(1.0);
+    ((w * scale).max(40.0), (h * scale).max(40.0))
+}
+
+/// Extension d'après le type MIME (jamais d'après le nom donné par l'expéditeur).
+pub fn ext_for_mime(mime: &str) -> &'static str {
+    match mime {
+        "image/jpeg" | "image/jpg" => "jpg",
+        "image/png" => "png",
+        "image/gif" => "gif",
+        "image/webp" => "webp",
+        "image/heic" => "heic",
+        "image/heif" => "heif",
+        "image/bmp" => "bmp",
+        "video/mp4" => "mp4",
+        "video/3gpp" => "3gp",
+        "video/webm" => "webm",
+        "video/quicktime" => "mov",
+        "audio/mpeg" | "audio/mp3" => "mp3",
+        "audio/mp4" | "audio/aac" => "m4a",
+        "audio/amr" => "amr",
+        "audio/ogg" => "ogg",
+        "audio/wav" | "audio/x-wav" => "wav",
+        "application/pdf" => "pdf",
+        "text/plain" => "txt",
+        "text/vcard" | "text/x-vcard" => "vcf",
+        _ => "bin",
+    }
+}
+
+/// Type MIME d'un fichier à envoyer, d'après son extension.
+pub fn mime_for_path(p: &Path) -> &'static str {
+    let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    match ext.as_str() {
+        "jpg" | "jpeg" => "image/jpeg",
+        "png" => "image/png",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "heic" => "image/heic",
+        "bmp" => "image/bmp",
+        "mp4" => "video/mp4",
+        "3gp" => "video/3gpp",
+        "webm" => "video/webm",
+        "mov" => "video/quicktime",
+        "mp3" => "audio/mpeg",
+        "m4a" | "aac" => "audio/mp4",
+        "amr" => "audio/amr",
+        "ogg" => "audio/ogg",
+        "wav" => "audio/wav",
+        "pdf" => "application/pdf",
+        "txt" => "text/plain",
+        "vcf" => "text/vcard",
+        _ => "application/octet-stream",
+    }
+}
+
+/// Ouvert directement par l'application de Windows : seulement des types sans danger.
+/// Les autres fichiers ne peuvent qu'être enregistrés.
+pub fn can_open(mime: &str) -> bool {
+    // Extension connue seulement : jamais un « .bin » que Windows ne saurait pas ouvrir.
+    ext_for_mime(mime) != "bin"
+        && (mime.starts_with("image/")
+        || mime.starts_with("video/")
+        || mime.starts_with("audio/")
+        || matches!(mime, "application/pdf" | "text/plain"))
+}
+
+/// Nom de fichier sans chemin ni caractère interdit, avec l'extension du type MIME.
+pub fn safe_file_name(name: &str, mime: &str) -> String {
+    // Dernier élément du chemin, sans extension (pas Path::file_stem : « a:b » y serait un lecteur).
+    let last = name.rsplit(['/', '\\']).next().unwrap_or("");
+    let base = match last.rfind('.') {
+        Some(i) if i > 0 => &last[..i],
+        _ => last,
+    };
+    let mut clean: String = base
+        .chars()
+        .filter(|c| !c.is_control() && !"<>:\"/\\|?*".contains(*c))
+        .take(80)
+        .collect();
+    clean = clean.trim().trim_matches('.').to_string();
+    if clean.is_empty() {
+        clean = "piece-jointe".into();
+    }
+    format!("{clean}.{}", ext_for_mime(mime))
+}
+
+/// Dossier des fichiers ouverts (copies temporaires).
+pub fn temp_dir() -> PathBuf {
+    std::env::temp_dir().join("RCSTalk")
+}
+
+/// « 1,2 Mo » / « 340 Ko ».
+pub fn size_label(bytes: i64) -> String {
+    if bytes <= 0 {
+        return String::new();
+    }
+    let b = bytes as f64;
+    let (v, unit) = if b >= 1024.0 * 1024.0 {
+        (b / 1024.0 / 1024.0, crate::i18n::tr("MB"))
+    } else {
+        ((b / 1024.0).max(1.0), crate::i18n::tr("KB"))
+    };
+    let s = if v >= 10.0 { format!("{v:.0}") } else { format!("{v:.1}") };
+    let s = if crate::i18n::tr(".") == "," { s.replace('.', ",") } else { s };
+    format!("{s} {unit}")
+}
+
+/// Image du presse-papiers, en RGBA : (largeur, hauteur, pixels).
+pub fn clipboard_image() -> Option<(usize, usize, Vec<u8>)> {
+    let mut cb = arboard::Clipboard::new().ok()?;
+    let img = cb.get_image().ok()?;
+    Some((img.width, img.height, img.bytes.into_owned()))
+}
+
+/// Le presse-papiers contient du texte (prioritaire sur une image copiée avec lui).
+/// Simple question à Windows, sans lire le contenu.
+pub fn clipboard_has_text() -> bool {
+    use windows_sys::Win32::System::DataExchange::IsClipboardFormatAvailable;
+    const CF_TEXT: u32 = 1;
+    const CF_UNICODETEXT: u32 = 13;
+    unsafe { IsClipboardFormatAvailable(CF_UNICODETEXT) != 0 || IsClipboardFormatAvailable(CF_TEXT) != 0 }
+}
+
+/// Le presse-papiers contient une image (sans la lire).
+pub fn clipboard_has_image() -> bool {
+    use windows_sys::Win32::System::DataExchange::IsClipboardFormatAvailable;
+    const CF_BITMAP: u32 = 2;
+    const CF_DIB: u32 = 8;
+    const CF_DIBV5: u32 = 17;
+    unsafe {
+        IsClipboardFormatAvailable(CF_DIB) != 0
+            || IsClipboardFormatAvailable(CF_DIBV5) != 0
+            || IsClipboardFormatAvailable(CF_BITMAP) != 0
+    }
+}
+
+/// Libellé d'une pièce jointe qui n'est pas une image : « photo.pdf · 340 Ko »,
+/// « Vidéo · 3,2 Mo », « Réception… ».
+pub fn file_label(m: &gmessages_proto::Media, pending: bool) -> String {
+    use crate::i18n::tr;
+    if pending {
+        return tr("Receiving…").into();
+    }
+    let mime = m.mime_type();
+    let name = Path::new(&m.file_name)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(|n| n.chars().filter(|c| !c.is_control()).collect::<String>())
+        .filter(|n| !n.trim().is_empty())
+        .unwrap_or_else(|| {
+            if mime.starts_with("video/") {
+                tr("Video")
+            } else if mime.starts_with("audio/") {
+                tr("Audio")
+            } else {
+                tr("File")
+            }
+            .into()
+        });
+    let size = size_label(m.size);
+    if size.is_empty() { name } else { format!("{name} · {size}") }
+}
+
+/// Chemin libre dans le dossier temporaire : « nom.ext », sinon « nom (2).ext »…
+pub fn free_temp_path(file_name: &str) -> PathBuf {
+    let dir = temp_dir();
+    let p = Path::new(file_name);
+    let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("piece-jointe");
+    let ext = p.extension().and_then(|s| s.to_str()).unwrap_or("bin");
+    let mut path = dir.join(file_name);
+    let mut n = 2;
+    while path.exists() && n < 1000 {
+        path = dir.join(format!("{stem} ({n}).{ext}"));
+        n += 1;
+    }
+    path
+}
+
+/// RGBA → PNG, pour envoyer une image collée.
+pub fn encode_png(w: usize, h: usize, rgba: Vec<u8>) -> Option<Vec<u8>> {
+    let buf = image::RgbaImage::from_raw(w as u32, h as u32, rgba)?;
+    let mut out = std::io::Cursor::new(Vec::new());
+    buf.write_to(&mut out, image::ImageFormat::Png).ok()?;
+    Some(out.into_inner())
+}
+
+/// Texte d'une bulle : les adresses web deviennent des liens, le reste est pris tel quel
+/// (aucune mise en forme Markdown venant du message).
+pub fn styled_body(text: &str) -> slint::StyledText {
+    // Sans adresse web, pas de Markdown à fabriquer ni à relire.
+    if find_url(text).is_none() {
+        return slint::StyledText::from_plain_text(text);
+    }
+    slint::StyledText::from_markdown(&body_markdown(text)).unwrap_or_else(|_| slint::StyledText::from_plain_text(text))
+}
+
+/// Markdown d'une bulle : tout échappé sauf les liens.
+fn body_markdown(text: &str) -> String {
+    text
+        .split('\n')
+        .map(|line| {
+            let mut out = String::new();
+            // Espaces de tête : insécables, sinon quatre espaces feraient un bloc de code.
+            let trimmed = line.trim_start_matches(' ');
+            for _ in 0..line.len() - trimmed.len() {
+                out.push('\u{a0}');
+            }
+            let mut rest = trimmed;
+            while let Some((start, end)) = find_url(rest) {
+                escape_into(&mut out, &rest[..start]);
+                let url = &rest[start..end];
+                out.push('[');
+                escape_into(&mut out, url);
+                out.push_str("](<");
+                out.push_str(url);
+                out.push_str(">)");
+                rest = &rest[end..];
+            }
+            escape_into(&mut out, rest);
+            out
+        })
+        // Un paragraphe par ligne : les retours à la ligne du message sont gardés.
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+fn escape_into(out: &mut String, s: &str) {
+    for c in s.chars() {
+        if c.is_ascii_punctuation() {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+}
+
+/// Première adresse http(s) ou www. du texte : (début, fin) en octets.
+fn find_url(s: &str) -> Option<(usize, usize)> {
+    let lower = s.to_ascii_lowercase();
+    let start = ["https://", "http://", "www."]
+        .iter()
+        .filter_map(|p| lower.find(p))
+        .filter(|&i| i == 0 || !s[..i].ends_with(|c: char| c.is_alphanumeric()))
+        .min()?;
+    let tail = &s[start..];
+    let mut end = tail
+        .find(|c: char| c.is_whitespace() || "<>\"".contains(c))
+        .unwrap_or(tail.len());
+    // Ponctuation de fin de phrase, et parenthèse fermante sans ouvrante.
+    while end > 0 {
+        let last = tail[..end].chars().last().unwrap();
+        let unbalanced = last == ')' && tail[..end].matches('(').count() < tail[..end].matches(')').count();
+        if ".,;:!?'".contains(last) || unbalanced {
+            end -= last.len_utf8();
+        } else {
+            break;
+        }
+    }
+    let url = &tail[..end];
+    if url.len() <= "https://".len() || !url[4..].contains('.') {
+        return None;
+    }
+    Some((start, start + end))
+}
+
+/// Adresse à ouvrir dans le navigateur : http ou https seulement.
+pub fn web_url(link: &str) -> Option<String> {
+    let l = link.trim();
+    let lower = l.to_ascii_lowercase();
+    if lower.starts_with("https://") || lower.starts_with("http://") {
+        Some(l.to_string())
+    } else if lower.starts_with("www.") {
+        Some(format!("https://{l}"))
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn adresses() {
+        let t = "Voir https://exemple.fr/a?b=1. Et (www.test.org) ok";
+        let (s, e) = find_url(t).unwrap();
+        assert_eq!(&t[s..e], "https://exemple.fr/a?b=1");
+        let rest = &t[e..];
+        let (s2, e2) = find_url(rest).unwrap();
+        assert_eq!(&rest[s2..e2], "www.test.org");
+        assert!(find_url("rien ici").is_none());
+        assert!(find_url("xhttp://a.b").is_none());
+        assert_eq!(web_url("www.a.fr").as_deref(), Some("https://www.a.fr"));
+        assert!(web_url("file:///c:/x").is_none());
+        assert!(web_url("javascript:alert(1)").is_none());
+    }
+
+    #[test]
+    fn noms_de_fichiers() {
+        assert_eq!(safe_file_name("..\\..\\evil.exe", "image/jpeg"), "evil.jpg");
+        assert_eq!(safe_file_name("", "application/pdf"), "piece-jointe.pdf");
+        assert_eq!(safe_file_name("a:b*c.png", "image/png"), "abc.png");
+        assert!(!can_open("application/x-msdownload"));
+        assert!(can_open("image/png"));
+    }
+
+    #[test]
+    fn texte_des_bulles() {
+        // Ne doit jamais échouer, Markdown ou pas dans le message.
+        for t in ["# titre", "*gras* _x_ `code`", "    retrait", "1. liste\n- puce", "<b>html</b> & co", "a\n\nb", "lien https://a.fr/x_(y)"] {
+            let md = body_markdown(t);
+            let r = slint::StyledText::from_markdown(&md);
+            assert!(r.is_ok(), "{t:?} -> {md:?} : {:?}", r.err());
+        }
+    }
+}

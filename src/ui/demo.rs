@@ -1,0 +1,302 @@
+//! Mode démonstration, pour les captures d'écran : `rcstalk --demo [--dark] [--shots DOSSIER]`.
+//!
+//! Noms, numéros (555-01xx, réservés à la fiction), messages et images fictifs, en anglais ;
+//! aucune connexion au téléphone, aucun fichier de RCSTalk lu ou écrit. Avec `--shots`, chaque
+//! vue est enregistrée en PNG (contenu des fenêtres, sans le cadre de Windows), puis RCSTalk
+//! se ferme.
+
+use std::path::{Path, PathBuf};
+
+use chrono::{Days, NaiveTime};
+use gmessages_proto::{Dimensions, MediaFormat, MessagePart, MessageStatus, Participant, PartContent, Preview};
+use slint::LogicalSize;
+use tokio::sync::mpsc::UnboundedReceiver;
+
+use super::*;
+
+const LAKE: &[u8] = include_bytes!("../../demo/lake.jpg");
+const GYM: &[u8] = include_bytes!("../../demo/gym.jpg");
+
+const ME: &str = "me";
+
+/// Réglages de la démonstration : jamais enregistrés (voir `Settings::save`).
+pub fn settings(dark: bool) -> Settings {
+    Settings {
+        theme: if dark { 2 } else { 1 },
+        sound: false,
+        taskbar_flash: false,
+        seen_tray_hint: true,
+        language: "en".into(),
+        ..Settings::default()
+    }
+}
+
+/// Faux téléphone : répond aux commandes de l'interface avec les données fictives.
+pub fn spawn(mut rx: UnboundedReceiver<Cmd>) {
+    std::thread::spawn(move || {
+        while let Some(cmd) = rx.blocking_recv() {
+            match cmd {
+                Cmd::LoadMessages(id) => {
+                    let msgs = messages(&id);
+                    post(move |s| s.messages_loaded(&id, msgs, None));
+                }
+                Cmd::FetchImage { conv_id, msg_id, media, scale } => {
+                    let bytes = if media.media_id == "gym" { GYM } else { LAKE };
+                    if let Some(t) = crate::media::thumbnail(bytes, scale) {
+                        post(move |s| s.image_loaded(&conv_id, &msg_id, t));
+                    }
+                }
+                Cmd::LoadContacts => post(|s| s.add_contacts(contacts(), true)),
+                Cmd::Send { conv, text } => {
+                    let m = msg(&conv.id, &format!("sent-{}", Timestamp::now().as_micros()), ME, 0, 0, Some(&text), None);
+                    let m = Message { timestamp: Timestamp::now(), ..m };
+                    post(move |s| s.message_upserted(m, false));
+                }
+                _ => {}
+            }
+        }
+    });
+}
+
+/// Remplit la liste ; avec `shots`, enchaîne les vues et les enregistre.
+pub fn start(shots: Option<PathBuf>) {
+    with(|s| {
+        s.show_state("ready", "");
+        s.set_conversations(conversations());
+        s.set_typing("daniel", true);
+        s.main.window().set_size(LogicalSize::new(280.0, 560.0));
+    });
+    let Some(dir) = shots else { return };
+    let _ = std::fs::create_dir_all(&dir);
+    let steps: Vec<Box<dyn Fn(&mut State, &Path)>> = vec![
+        Box::new(|s, d| shot(s.main.window(), d, "list")),
+        Box::new(|s, _| s.open_chat("emma")),
+        Box::new(|s, d| shot(s.main.window(), d, "conversation")),
+        Box::new(|s, _| {
+            s.main.set_view("list".into());
+            s.open_new();
+        }),
+        Box::new(|s, _| {
+            s.main.set_new_query("li".into());
+            s.filter_contacts("li");
+        }),
+        Box::new(|s, d| shot(s.main.window(), d, "new-conversation")),
+        Box::new(|s, _| s.open_settings()),
+        Box::new(|s, d| shot(s.main.window(), d, "settings")),
+        Box::new(|s, _| {
+            s.main.set_view("list".into());
+            let m = msg("olivia", "olivia-new", "olivia-p", 0, 0, Some("Are you free for coffee tomorrow? There's a new place on Elm Street"), None);
+            let m = Message { timestamp: Timestamp::now(), ..m };
+            s.message_upserted(m, false);
+        }),
+        Box::new(|s, d| {
+            if let Some(a) = &s.alert {
+                shot(a.window(), d, "alert");
+            }
+        }),
+        Box::new(|s, _| {
+            s.hide_alert();
+            s.settings.conversations_in_windows = true;
+            s.open_chat("climbing");
+            if let Some(Chat { view: View::Window(w), .. }) = s.chats.get("climbing") {
+                w.window().set_size(LogicalSize::new(260.0, 460.0));
+            }
+        }),
+        Box::new(|s, d| {
+            if let Some(Chat { view: View::Window(w), .. }) = s.chats.get("climbing") {
+                shot(w.window(), d, "window");
+            }
+        }),
+        Box::new(|s, _| s.quit()),
+    ];
+    run_steps(std::rc::Rc::new(steps), 0, std::rc::Rc::new(dir));
+}
+
+/// Une étape toutes les 1,5 s (le temps des vignettes et du défilement).
+fn run_steps(steps: std::rc::Rc<Vec<Box<dyn Fn(&mut State, &Path)>>>, i: usize, dir: std::rc::Rc<PathBuf>) {
+    slint::Timer::single_shot(Duration::from_millis(1500), move || {
+        if let Some(step) = steps.get(i) {
+            with(|s| step(s, &dir));
+            run_steps(steps.clone(), i + 1, dir.clone());
+        }
+    });
+}
+
+fn shot(w: &slint::Window, dir: &Path, name: &str) {
+    let Ok(buf) = w.take_snapshot() else { return };
+    if let Some(img) = image::RgbaImage::from_raw(buf.width(), buf.height(), buf.as_bytes().to_vec()) {
+        let _ = img.save(dir.join(format!("{name}.png")));
+    }
+}
+
+// ------------------------------------------------------------ données fictives
+
+/// Horodatage : `days` jours avant aujourd'hui, à hh:mm.
+fn at(days: u64, h: u32, m: u32) -> Timestamp {
+    let d = Local::now().date_naive().checked_sub_days(Days::new(days)).unwrap_or_default();
+    let t = d.and_time(NaiveTime::from_hms_opt(h, m, 0).unwrap_or_default());
+    Local
+        .from_local_datetime(&t)
+        .single()
+        .map_or_else(Timestamp::now, |dt| Timestamp::from_micros(dt.timestamp_micros()))
+}
+
+fn person(id: &str, name: &str) -> Participant {
+    Participant {
+        id: id.into(),
+        full_name: name.into(),
+        first_name: name.split(' ').next().unwrap_or(name).into(),
+        visible: true,
+        ..Participant::default()
+    }
+}
+
+fn conv(id: &str, name: &str, last: Timestamp, preview: &str, from_me: bool, unread: bool, others: &[(&str, &str)]) -> Conversation {
+    let mut participants: Vec<Participant> = others.iter().map(|(i, n)| person(i, n)).collect();
+    participants.push(Participant { is_me: true, ..person(ME, "Me") });
+    Conversation {
+        id: id.into(),
+        name: name.into(),
+        preview: Some(Preview { text: preview.into(), from_me, ..Preview::default() }),
+        last_activity: last,
+        unread,
+        is_group: others.len() > 1,
+        our_participant_id: ME.into(),
+        status: gmessages_proto::ConversationStatus::Active,
+        other_participant_ids: others.iter().map(|(i, _)| i.to_string()).collect(),
+        participants,
+        ..Conversation::default()
+    }
+}
+
+fn conversations() -> Vec<Conversation> {
+    vec![
+        conv("daniel", "Daniel Reyes", at(0, 11, 52), "Running 10 min late, save me a seat!", false, true, &[("daniel-p", "Daniel Reyes")]),
+        conv("emma", "Emma Collins", at(0, 9, 21), "See you at 7! I'll bring the snacks", false, false, &[("emma-p", "Emma Collins")]),
+        conv(
+            "climbing",
+            "Weekend Climbing Crew",
+            at(0, 8, 3),
+            "Noah: Booked 4 spots for 7pm",
+            false,
+            true,
+            &[("noah", "Noah Bennett"), ("lily", "Lily Chen"), ("sam", "Sam Ortiz")],
+        ),
+        conv("olivia", "Olivia Park", at(1, 21, 14), "Thanks for the book tip, I'm loving it so far", false, false, &[("olivia-p", "Olivia Park")]),
+        conv("pharmacy", "Northwind Pharmacy", at(1, 16, 40), "Your prescription is ready for pickup at our Main St. location.", false, false, &[("pharmacy-p", "Northwind Pharmacy")]),
+        conv("mom", "Mom", at(2, 19, 5), "Sounds good, see you Sunday", true, false, &[("mom-p", "Mom")]),
+        conv("lucas", "Lucas Martin", at(3, 13, 30), "The slides look great, just sent my notes", false, false, &[("lucas-p", "Lucas Martin")]),
+        conv("dental", "Riverside Dental", at(5, 10, 0), "Reminder: appointment on Tuesday at 10:30 AM. Reply C to confirm.", false, false, &[("dental-p", "Riverside Dental")]),
+        conv("grace", "Grace Kim", at(8, 9, 12), "Happy birthday!! Have an amazing day", false, false, &[("grace-p", "Grace Kim")]),
+    ]
+}
+
+fn msg(conv: &str, id: &str, sender: &str, days: u64, minutes: u32, text: Option<&str>, media: Option<Media>) -> Message {
+    let ours = sender == ME;
+    let mut parts = Vec::new();
+    if let Some(m) = media {
+        parts.push(MessagePart { part_id: None, content: PartContent::Media(m) });
+    }
+    if let Some(t) = text {
+        parts.push(MessagePart { part_id: None, content: PartContent::Text(t.into()) });
+    }
+    Message {
+        id: id.into(),
+        conversation_id: conv.into(),
+        sender_id: sender.into(),
+        timestamp: at(days, minutes / 60, minutes % 60),
+        status: if ours { MessageStatus::READ } else { MessageStatus::RECEIVED_DELIVERED },
+        parts,
+        ..Message::default()
+    }
+}
+
+fn image(id: &str, w: i64, h: i64) -> Media {
+    Media {
+        format: MediaFormat::IMAGE_OTHER,
+        media_id: id.into(),
+        file_name: format!("{id}.jpg"),
+        mime: "image/jpeg".into(),
+        size: 180_000,
+        dimensions: Some(Dimensions { width: w, height: h }),
+        ..Media::default()
+    }
+}
+
+fn messages(conv: &str) -> Vec<Message> {
+    let hm = |h: u32, m: u32| h * 60 + m;
+    match conv {
+        "emma" => {
+            let e = "emma-p";
+            vec![
+                msg(conv, "e1", e, 1, hm(18, 2), Some("Hey! Are we still on for the lake hike this weekend?"), None),
+                msg(conv, "e2", ME, 1, hm(18, 5), Some("Absolutely. Saturday morning works best for me"), None),
+                msg(conv, "e3", ME, 1, hm(18, 5), Some("Want to try the north loop this time?"), None),
+                msg(conv, "e5", e, 0, hm(8, 41), None, Some(image("lake", 1200, 900))),
+                msg(conv, "e6", e, 0, hm(8, 41), Some("The view from the top is unreal"), None),
+                msg(conv, "e7", ME, 0, hm(8, 47), Some("Wow, that's gorgeous"), None),
+                msg(conv, "e4", e, 0, hm(9, 12), Some("Trail info: https://example.com/north-loop"), None),
+                msg(
+                    conv,
+                    "e8",
+                    e,
+                    0,
+                    hm(9, 15),
+                    None,
+                    Some(Media {
+                        format: MediaFormat::APPLICATION_OTHER,
+                        media_id: "map".into(),
+                        file_name: "Map.pdf".into(),
+                        mime: "application/pdf".into(),
+                        size: 2_457_600,
+                        ..Media::default()
+                    }),
+                ),
+                msg(conv, "e9", ME, 0, hm(9, 20), Some("Perfect, got it. I'll pick you up at 7"), None),
+                msg(conv, "e10", e, 0, hm(9, 21), Some("See you at 7! I'll bring the snacks"), None),
+            ]
+        }
+        "climbing" => vec![
+            msg(conv, "k1", "noah", 0, hm(7, 40), Some("Who's in for the climbing gym Thursday?"), None),
+            msg(conv, "k2", "lily", 0, hm(7, 44), Some("Me! 7pm?"), None),
+            msg(conv, "k3", ME, 0, hm(7, 46), Some("Count me in"), None),
+            msg(conv, "k4", "sam", 0, hm(7, 58), None, Some(image("gym", 1200, 900))),
+            msg(conv, "k5", "sam", 0, hm(7, 58), Some("New routes went up yesterday, the purple one looks fun"), None),
+            msg(conv, "k6", "noah", 0, hm(8, 3), Some("Booked 4 spots for 7pm"), None),
+        ],
+        "daniel" => vec![
+            msg(conv, "d1", ME, 0, hm(11, 30), Some("Table's booked for noon at Luigi's"), None),
+            msg(conv, "d2", "daniel-p", 0, hm(11, 52), Some("Running 10 min late, save me a seat!"), None),
+        ],
+        "olivia" => vec![
+            msg(conv, "o1", ME, 1, hm(20, 50), Some("You should read Project Hail Mary next"), None),
+            msg(conv, "o2", "olivia-p", 1, hm(21, 14), Some("Thanks for the book tip, I'm loving it so far"), None),
+        ],
+        _ => Vec::new(),
+    }
+}
+
+fn contacts() -> Vec<Contact> {
+    [
+        ("Amelia Brooks", "0101"),
+        ("Daniel Reyes", "0102"),
+        ("Emma Collins", "0103"),
+        ("Grace Kim", "0104"),
+        ("Lily Chen", "0105"),
+        ("Lucas Martin", "0106"),
+        ("Noah Bennett", "0107"),
+        ("Olivia Park", "0108"),
+        ("Sam Ortiz", "0109"),
+        ("William Hughes", "0110"),
+        ("Charlie Williams", "0111"),
+        ("Natalie Lin", "0112"),
+    ]
+    .into_iter()
+    .map(|(name, n)| Contact {
+        name: name.into(),
+        number: format!("+1206555{n}"),
+        formatted_number: Some(format!("(206) 555-{n}")),
+        ..Contact::default()
+    })
+    .collect()
+}

@@ -1,0 +1,795 @@
+//! Côté réseau : session, association, flux d'événements et appels au téléphone.
+//! Tourne dans un fil à part (runtime tokio) et parle à l'interface par `ui::post`.
+
+use std::path::PathBuf;
+
+use gmessages_proto::{
+    AccountPairingOptions, BotGuardAttestation, CancelToken, Client, Config, Conversation, Cursor, Error, Event, Folder,
+    GetOrCreateOutcome, Media, MediaAvailability, OutgoingMessage, PairingError, SendResult, Session,
+    pair_with_google_account,
+};
+use tokio::sync::mpsc::UnboundedReceiver;
+
+use crate::{dpapi, login, media, ui, win};
+
+/// Change à chaque oubli de la session : les tâches lancées pour l'ancienne n'écrivent
+/// plus rien (copie de la liste, interface).
+static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn generation() -> u64 {
+    GENERATION.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Ordres envoyés par l'interface.
+pub enum Cmd {
+    LoadMessages(String),
+    /// Page de messages plus anciens, avant le curseur.
+    LoadOlder { conv_id: String, cursor: Cursor },
+    Send { conv: Conversation, text: String },
+    MarkRead { conv_id: String, msg_id: String },
+    Retry { forget: bool },
+    /// Associer le téléphone par le compte Google (Google a retiré le code QR en 2026).
+    Pair,
+    /// Contacts du téléphone, pour « Nouvelle conversation ».
+    LoadContacts,
+    /// Trouver ou créer la conversation avec ce numéro.
+    NewConversation(String),
+    /// Dissocier ce téléphone et oublier la session.
+    Unpair,
+    /// Vignette d'une image reçue, à la taille d'affichage × `scale` (pixels réels).
+    FetchImage { conv_id: String, msg_id: String, media: Box<Media>, scale: f32 },
+    /// Ouvrir une adresse web dans le navigateur (déjà vérifiée par media::web_url).
+    OpenUrl(String),
+    /// Télécharger une pièce jointe et l'ouvrir (types sans danger seulement).
+    OpenMedia { conv_id: String, media: Box<Media> },
+    /// Boîte « Enregistrer sous », puis téléchargement. `parent` : poignée de la fenêtre.
+    SaveMedia { conv_id: String, media: Box<Media>, parent: isize },
+    /// Boîte « Ouvrir », puis envoi du fichier choisi.
+    PickAndSend { conv: Box<Conversation>, parent: isize },
+    /// Envoi d'une image collée (RGBA).
+    SendImage { conv: Box<Conversation>, width: usize, height: usize, rgba: Vec<u8> },
+}
+
+pub fn spawn(rx: UnboundedReceiver<Cmd>) {
+    std::thread::spawn(move || {
+        // Un seul fil : le travail réseau attend surtout ; décodage d'images et boîtes de
+        // dialogue passent par spawn_blocking (4 fils au plus, créés à la demande).
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .max_blocking_threads(4)
+            .enable_all()
+            .build()
+            .expect("runtime tokio");
+        rt.block_on(run(rx));
+    });
+}
+
+fn data_dir() -> PathBuf {
+    dirs::config_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("RCSTalk")
+}
+
+/// La session (clés, jetons et, par compte Google, cookies du compte), chiffrée par DPAPI.
+fn session_path() -> PathBuf {
+    data_dir().join("session.bin")
+}
+
+fn load_session() -> Option<Session> {
+    let raw = std::fs::read(session_path()).ok()?;
+    let json = dpapi::unprotect(&raw)?;
+    Session::from_json(std::str::from_utf8(&json).ok()?).ok()
+}
+
+fn save_session(s: &Session) {
+    let p = session_path();
+    let _ = std::fs::create_dir_all(data_dir());
+    let Some(enc) = dpapi::protect(s.to_json().as_bytes()) else {
+        tracing::warn!("chiffrement de la session impossible : non enregistrée");
+        return;
+    };
+    // Écrit à côté puis renomme : un arrêt en cours d'écriture ne laisse pas un fichier vide.
+    let tmp = p.with_extension("bin.tmp");
+    let res = std::fs::write(&tmp, enc).and_then(|()| std::fs::rename(&tmp, &p));
+    if let Err(e) = res {
+        tracing::warn!(%e, "enregistrement de la session impossible");
+    }
+    // Ancien format en clair (essai 0.1.0).
+    let _ = std::fs::remove_file(data_dir().join("session.json"));
+}
+
+fn forget_session() {
+    GENERATION.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let _ = std::fs::remove_file(session_path());
+    let _ = std::fs::remove_file(conv_cache_path());
+}
+
+/// Copie de la liste des conversations, affichée au lancement avant la réponse du
+/// téléphone. Chiffrée par DPAPI comme la session (noms, aperçus des messages).
+fn conv_cache_path() -> PathBuf {
+    data_dir().join("conversations.bin")
+}
+
+fn load_conv_cache() -> Option<Vec<Conversation>> {
+    let raw = std::fs::read(conv_cache_path()).ok()?;
+    let json = dpapi::unprotect(&raw)?;
+    serde_json::from_slice(&json).ok()
+}
+
+fn save_conv_cache(v: &[Conversation]) {
+    let Ok(json) = serde_json::to_vec(v) else { return };
+    let Some(enc) = dpapi::protect(&json) else { return };
+    let p = conv_cache_path();
+    let tmp = p.with_extension("bin.tmp");
+    let _ = std::fs::write(&tmp, enc).and_then(|()| std::fs::rename(&tmp, &p));
+}
+
+/// Liste du téléphone : une petite première page pour un affichage rapide, puis le
+/// reste page par page ; chaque page s'ajoute à la liste affichée.
+async fn load_conversations(c: Client) {
+    const FIRST: i64 = 15;
+    const PAGE: i64 = 50;
+    const MAX: usize = 300;
+    let mut all: Vec<Conversation> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut cursor = None;
+    let mut size = FIRST;
+    let generation_start = generation();
+    loop {
+        let page = match c.list_conversations(Folder::Inbox, size, cursor.as_ref()).await {
+            Ok(p) => p,
+            Err(e) => {
+                let msg = crate::i18n::trf("List unavailable: {}", &[&e]);
+                ui::post(move |s| s.set_footer(&msg));
+                return;
+            }
+        };
+        let n = page.conversations.len();
+        let fresh: Vec<Conversation> = page
+            .conversations
+            .into_iter()
+            .filter(|x| seen.insert(x.id.clone()))
+            .collect();
+        let done = fresh.is_empty() || (n as i64) < size || page.next.is_none() || all.len() + fresh.len() >= MAX;
+        if generation() != generation_start {
+            return;
+        }
+        all.extend(fresh.iter().cloned());
+        ui::post(move |s| s.set_conversations(fresh));
+        if done {
+            break;
+        }
+        cursor = page.next;
+        size = PAGE;
+    }
+    all.truncate(MAX);
+    if generation() != generation_start {
+        return;
+    }
+    save_conv_cache(&all);
+    let ids: std::collections::HashSet<String> = all.into_iter().map(|c| c.id).collect();
+    ui::post(move |s| {
+        s.conversations_complete(&ids);
+        s.set_footer("");
+    });
+}
+
+/// Attend le clic sur « Se connecter avec Google ». `None` : l'interface est fermée.
+async fn wait_pair(rx: &mut UnboundedReceiver<Cmd>) -> Option<()> {
+    while let Some(c) = rx.recv().await {
+        if let Cmd::Pair = c {
+            return Some(());
+        }
+    }
+    None
+}
+
+fn identity_path() -> PathBuf {
+    data_dir().join("identite.json")
+}
+
+/// Identité de navigateur enregistrée à l'association (pas un secret).
+fn load_identity() -> Option<login::Identity> {
+    let json = std::fs::read_to_string(identity_path()).ok()?;
+    serde_json::from_str(&json).ok()
+}
+
+fn save_identity(id: &login::Identity) {
+    let _ = std::fs::create_dir_all(data_dir());
+    if let Ok(json) = serde_json::to_string_pretty(id) {
+        let _ = std::fs::write(identity_path(), json);
+    }
+}
+
+/// Configuration du protocole, avec l'identité du navigateur qui a obtenu les cookies :
+/// Google refuse des cookies présentés par un autre navigateur que celui qui les a reçus.
+fn make_config(id: Option<&login::Identity>) -> Config {
+    let mut c = Config::with_device_name("RCSTalk (Windows)");
+    if let Some(id) = id.filter(|i| !i.user_agent.is_empty()) {
+        c.user_agent = id.user_agent.clone();
+        if !id.sec_ch_ua.is_empty() {
+            c.sec_ch_ua = id.sec_ch_ua.clone();
+        }
+        c.sec_ch_ua_mobile = "?0".into();
+        c.sec_ch_ua_platform = r#""Windows""#.into();
+    }
+    c
+}
+
+async fn pair_google(config: &mut Config) -> Result<Session, String> {
+    ui::post(|s| {
+        s.show_state(
+            "connecting",
+            crate::i18n::tr("Sign in to your Google account in the window that just opened."),
+        )
+    });
+    let login = login::google_login()
+        .await
+        .map_err(|e| crate::i18n::trf("Pairing failed: {}", &[&e]))?;
+    // Noms seulement, jamais les valeurs.
+    let names: Vec<&str> = login.cookies.keys().map(String::as_str).collect();
+    tracing::warn!(cookies = %names.join(", "), "cookies reçus de la fenêtre de connexion");
+    match &login.identity {
+        Some(id) => {
+            tracing::warn!(ua = %id.user_agent, sec_ch_ua = %id.sec_ch_ua, "identité du navigateur");
+            save_identity(id);
+            *config = make_config(Some(id));
+        }
+        None => tracing::warn!("identité du navigateur non reçue"),
+    }
+    // Jeton d'attestation BotGuard, exigé par Google depuis le 14/12/2026.
+    let bg: login::BotGuardResult = login
+        .botguard
+        .as_deref()
+        .and_then(|raw| serde_json::from_str(raw).ok())
+        .unwrap_or_default();
+    if bg.token.is_empty() || bg.salt.is_empty() {
+        let why = if bg.error.is_empty() { crate::i18n::tr("no response from the page").to_string() } else { bg.error };
+        tracing::warn!(%why, "jeton BotGuard non obtenu");
+        return Err(crate::i18n::trf("Pairing failed: the Messages page did not provide Google's anti-bot token ({}).", &[&why]));
+    }
+    tracing::warn!(longueur = bg.token.len(), "jeton BotGuard obtenu");
+    // L'identité doit être exactement celle du navigateur qui a fabriqué le jeton.
+    if let Some(ua) = bg.user_agent.filter(|u| !u.is_empty()) {
+        let id = login::Identity {
+            user_agent: ua,
+            sec_ch_ua: bg.sec_ch_ua.unwrap_or_default(),
+        };
+        save_identity(&id);
+        *config = make_config(Some(&id));
+    }
+    let options = AccountPairingOptions {
+        botguard: Some(BotGuardAttestation {
+            snapshot: bg.token,
+            salt: bg.salt,
+        }),
+        ..Default::default()
+    };
+    ui::post(|s| s.show_state("connecting", crate::i18n::tr("Looking for the phone…")));
+    pair_with_google_account(
+        config.clone(),
+        login.cookies,
+        options,
+        &CancelToken::new(),
+        |p| {
+            let emoji = p.emoji.to_string();
+            let url = p.image_url.clone();
+            ui::post(move |s| s.show_emoji(&emoji));
+            tokio::spawn(async move {
+                if let Some(svg) = fetch_svg(&url).await {
+                    ui::post(move |s| s.set_emoji_image(&svg));
+                }
+            });
+        },
+    )
+    .await
+    .map_err(|e| pairing_message(&e))
+}
+
+/// L'image de l'emoji (SVG Noto), au cas où la police ne l'affiche pas.
+async fn fetch_svg(url: &str) -> Option<Vec<u8>> {
+    if !url.starts_with("https://") {
+        return None;
+    }
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(10))
+        .build()
+        .ok()?;
+    let r = client.get(url).send().await.ok()?.error_for_status().ok()?;
+    let b = r.bytes().await.ok()?;
+    (b.len() < 512 * 1024).then(|| b.to_vec())
+}
+
+fn pairing_message(e: &Error) -> String {
+    let detail = match e {
+        Error::Pairing(PairingError::WrongEmoji) => crate::i18n::tr("the wrong emoji was chosen on the phone.").into(),
+        Error::Pairing(PairingError::CancelledOnPhone) => crate::i18n::tr("pairing declined on the phone.").into(),
+        Error::Pairing(PairingError::TimedOut) => crate::i18n::tr("the phone did not answer in time.").into(),
+        Error::Pairing(PairingError::NoPhone) => {
+            crate::i18n::tr("no phone available on this Google account (Messages must use the same account there).").into()
+        }
+        Error::Pairing(PairingError::BadCookies(d)) => {
+            crate::i18n::trf("Google refused the sign-in ({}).", &[&d])
+        }
+        other => other.to_string(),
+    };
+    crate::i18n::trf("Pairing failed: {}", &[&detail])
+}
+
+/// Attend que la personne clique sur « Réessayer » ou « Associer à nouveau ».
+/// `None` : l'interface est fermée.
+/// Attend « Réessayer » ou « Dissocier » (`Some(oublier)`), ou la fin de `delay`
+/// (`Some(false)`). Un envoi demandé entre-temps est rendu à l'interface.
+async fn wait_retry(rx: &mut UnboundedReceiver<Cmd>, delay: Option<std::time::Duration>) -> Option<bool> {
+    let sleep = async {
+        match delay {
+            Some(d) => tokio::time::sleep(d).await,
+            None => std::future::pending::<()>().await,
+        }
+    };
+    tokio::pin!(sleep);
+    loop {
+        tokio::select! {
+            _ = &mut sleep => return Some(false),
+            c = rx.recv() => match c {
+                None => return None,
+                Some(Cmd::Retry { forget }) => return Some(forget),
+                // Pas connecté : dissocier revient à oublier la session.
+                Some(Cmd::Unpair) => return Some(true),
+                Some(Cmd::Send { conv, text }) => {
+                    let id = conv.id.clone();
+                    ui::post(move |s| {
+                        s.send_failed(&id, text, crate::i18n::tr("Not connected to the phone: message not sent."))
+                    });
+                }
+                Some(Cmd::LoadOlder { conv_id, cursor }) => {
+                    ui::post(move |s| {
+                        s.older_loaded(&conv_id, Vec::new(), Some(cursor), Some(crate::i18n::tr("Not connected to the phone.")))
+                    });
+                }
+                // Redemandée après la reconnexion, au rechargement des messages.
+                Some(Cmd::OpenUrl(url)) => {
+                    tokio::task::spawn_blocking(move || win::open(&url));
+                }
+                Some(Cmd::FetchImage { conv_id, msg_id, .. }) => {
+                    ui::post(move |s| s.image_failed(&conv_id, &msg_id));
+                }
+                Some(Cmd::OpenMedia { conv_id, .. } | Cmd::SaveMedia { conv_id, .. }) => {
+                    ui::post(move |s| s.chat_error(&conv_id, crate::i18n::tr("Not connected to the phone.")));
+                }
+                Some(Cmd::PickAndSend { conv, .. } | Cmd::SendImage { conv, .. }) => {
+                    ui::post(move |s| {
+                        s.chat_error(&conv.id, crate::i18n::tr("Not connected to the phone: message not sent."))
+                    });
+                }
+                Some(_) => {}
+            },
+        }
+    }
+}
+
+async fn run(mut rx: UnboundedReceiver<Cmd>) {
+    let mut config = make_config(load_identity().as_ref());
+    let mut cache_shown = false;
+    // Échecs de connexion de suite : nouvel essai automatique, de plus en plus espacé.
+    let mut failures: u32 = 0;
+    loop {
+        let session = match load_session() {
+            Some(s) => s,
+            None => {
+                ui::post(|s| s.show_state("choose", ""));
+                if wait_pair(&mut rx).await.is_none() {
+                    return;
+                }
+                match pair_google(&mut config).await {
+                    Ok(s) => {
+                        save_session(&s);
+                        s
+                    }
+                    Err(msg) => {
+                        ui::post(move |s| s.show_state("error", &msg));
+                        match wait_retry(&mut rx, None).await {
+                            None => return,
+                            Some(_) => continue,
+                        }
+                    }
+                }
+            }
+        };
+
+        if !cache_shown {
+            cache_shown = true;
+            if let Some(v) = load_conv_cache() {
+                ui::post(move |s| s.show_cached(v));
+            }
+        }
+        ui::post(|s| s.show_state("connecting", crate::i18n::tr("Connecting to the phone…")));
+        let (client, mut events) = match Client::connect(config.clone(), session).await {
+            Ok(x) => x,
+            Err(e) if e.is_session_gone() => {
+                forget_session();
+                continue;
+            }
+            Err(e) => {
+                failures += 1;
+                let delay = std::time::Duration::from_secs((5u64 << (failures - 1).min(4)).min(60));
+                let msg = crate::i18n::trf(
+                    "{} Retrying in {} s.",
+                    &[&crate::i18n::trf("Connection failed: {}", &[&e]), &delay.as_secs()],
+                );
+                ui::post(move |s| s.show_state("error", &msg));
+                match wait_retry(&mut rx, Some(delay)).await {
+                    None => return,
+                    Some(forget) => {
+                        if forget {
+                            forget_session();
+                        }
+                        continue;
+                    }
+                }
+            }
+        };
+
+        failures = 0;
+        ui::post(|s| {
+            s.show_state("ready", "");
+            s.set_footer(crate::i18n::tr("Loading conversations…"));
+            s.reload_open_chats();
+        });
+        let send_tx = spawn_sender(client.clone());
+        {
+            let c = client.clone();
+            tokio::spawn(load_conversations(c));
+        }
+
+        let mut logged_out = false;
+        loop {
+            tokio::select! {
+                ev = events.recv() => match ev {
+                    None => break,
+                    Some(Event::LoggedOut(reason)) => {
+                        tracing::warn!(?reason, "session terminée");
+                        forget_session();
+                        logged_out = true;
+                        break;
+                    }
+                    Some(ev) => handle_event(&client, ev),
+                },
+                cmd = rx.recv() => match cmd {
+                    None => return,
+                    Some(Cmd::Unpair) => {
+                        ui::post(|s| s.show_state("connecting", crate::i18n::tr("Unpairing…")));
+                        if let Err(e) = client.unpair().await {
+                            tracing::warn!(%e, "dissociation : le téléphone n'a pas confirmé");
+                        }
+                        forget_session();
+                        logged_out = true;
+                        break;
+                    }
+                    Some(c) => handle_cmd(&client, &send_tx, c),
+                },
+            }
+        }
+        client.disconnect();
+        if !logged_out {
+            // Flux coupé sans fin de session : on patiente avant de se reconnecter.
+            ui::post(|s| s.set_footer(crate::i18n::tr("Connection lost, reconnecting…")));
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        }
+    }
+}
+
+/// Messages demandés à l'ouverture d'une conversation, puis à chaque « Charger plus ».
+const MESSAGES_PAGE: i64 = 50;
+
+type SendQueue = tokio::sync::mpsc::UnboundedSender<(Conversation, String)>;
+
+/// Une seule tâche envoie, dans l'ordre où les messages ont été tapés.
+fn spawn_sender(client: Client) -> SendQueue {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(Conversation, String)>();
+    tokio::spawn(async move {
+        while let Some((conv, text)) = rx.recv().await {
+            let err = match client.send_message(OutgoingMessage::new(&conv, text.clone())).await {
+                Ok(o) if o.result == SendResult::Accepted => continue,
+                Ok(o) => crate::i18n::trf("Sending refused by the phone ({}).", &[&format!("{:?}", o.result)]),
+                Err(e) => crate::i18n::trf("Sending failed: {}", &[&e]),
+            };
+            let id = conv.id.clone();
+            ui::post(move |s| s.send_failed(&id, text, &err));
+        }
+    });
+    tx
+}
+
+fn handle_event(client: &Client, ev: Event) {
+    match ev {
+        Event::Active | Event::PhoneResponding => ui::post(|s| s.set_footer("")),
+        Event::ConversationUpdated(c) => ui::post(move |s| s.upsert_conversation(*c)),
+        Event::MessageUpserted { message, old } => {
+            ui::post(move |s| s.message_upserted(*message, old))
+        }
+        Event::Typing(t) => ui::post(move |s| s.set_typing(&t.conversation_id, t.typing)),
+        Event::SessionChanged(sess) => save_session(&sess),
+        Event::PhoneNotResponding => ui::post(|s| s.set_footer(crate::i18n::tr("The phone is not responding"))),
+        Event::Disconnected { retry_in, .. } => {
+            let msg = crate::i18n::trf("Connection lost, retrying in {} s", &[&retry_in.as_secs()]);
+            ui::post(move |s| s.set_footer(&msg));
+        }
+        Event::Alert(a) if a.is_browser_inactive() => {
+            // Une autre session web a pris la main : on la reprend (essai).
+            let c = client.clone();
+            tokio::spawn(async move {
+                let _ = c.activate().await;
+            });
+        }
+        _ => {}
+    }
+}
+
+fn handle_cmd(client: &Client, send_tx: &SendQueue, cmd: Cmd) {
+    let c = client.clone();
+    match cmd {
+        Cmd::LoadMessages(id) => {
+            tokio::spawn(async move {
+                match c.list_messages(&id, MESSAGES_PAGE, None).await {
+                    Ok(page) => ui::post(move |s| s.messages_loaded(&id, page.messages, page.next)),
+                    Err(e) => {
+                        let msg = crate::i18n::trf("Messages could not be loaded: {}", &[&e]);
+                        ui::post(move |s| s.set_footer(&msg));
+                    }
+                }
+            });
+        }
+        Cmd::LoadOlder { conv_id, cursor } => {
+            tokio::spawn(async move {
+                let result = c.list_messages(&conv_id, MESSAGES_PAGE, Some(&cursor)).await;
+                ui::post(move |s| match result {
+                    Ok(page) => s.older_loaded(&conv_id, page.messages, page.next, None),
+                    Err(e) => {
+                        let msg = crate::i18n::trf("Messages could not be loaded: {}", &[&e]);
+                        s.older_loaded(&conv_id, Vec::new(), Some(cursor), Some(&msg));
+                    }
+                });
+            });
+        }
+        Cmd::Send { conv, text } => {
+            let _ = send_tx.send((conv, text));
+        }
+        Cmd::MarkRead { conv_id, msg_id } => {
+            tokio::spawn(async move {
+                let _ = c.mark_read(&conv_id, &msg_id).await;
+            });
+        }
+        Cmd::LoadContacts => {
+            // Le téléphone les donne par pages d'une cinquantaine : on les demande toutes,
+            // l'interface se complète à chaque page.
+            tokio::spawn(async move {
+                const MAX_PAGES: usize = 50;
+                let generation_start = generation();
+                let mut token: Option<String> = None;
+                let mut seen = std::collections::HashSet::new();
+                for page in 0..MAX_PAGES {
+                    match c.list_contacts_page(token.as_deref()).await {
+                        Ok((v, next)) => {
+                            if generation() != generation_start {
+                                return;
+                            }
+                            let next = next.filter(|t| seen.insert(t.clone()));
+                            let done = next.is_none() || page + 1 == MAX_PAGES;
+                            ui::post(move |s| s.add_contacts(v, done));
+                            if done {
+                                return;
+                            }
+                            token = next;
+                        }
+                        Err(e) => {
+                            let msg = crate::i18n::trf("Contacts could not be loaded ({}).", &[&e]);
+                            ui::post(move |s| s.contacts_failed(&msg));
+                            return;
+                        }
+                    }
+                }
+            });
+        }
+        Cmd::NewConversation(number) => {
+            tokio::spawn(async move {
+                match c.get_or_create_conversation(&[number.as_str()], None).await {
+                    Ok(GetOrCreateOutcome::Conversation(conv)) => {
+                        ui::post(move |s| s.conversation_opened(*conv))
+                    }
+                    Ok(GetOrCreateOutcome::NeedsRcsGroupConfirmation) => ui::post(|s| {
+                        s.conversation_failed(crate::i18n::tr("The phone wants to create a group: not supported."))
+                    }),
+                    Err(e) => {
+                        let msg = crate::i18n::trf("Could not open the conversation: {}", &[&e]);
+                        ui::post(move |s| s.conversation_failed(&msg));
+                    }
+                }
+            });
+        }
+        Cmd::OpenUrl(url) => {
+            tokio::task::spawn_blocking(move || win::open(&url));
+        }
+        Cmd::FetchImage { conv_id, msg_id, media, scale } => {
+            tokio::spawn(async move {
+                match fetch_thumbnail(&c, &media, scale).await {
+                    Some(t) => ui::post(move |s| s.image_loaded(&conv_id, &msg_id, t)),
+                    None => ui::post(move |s| s.image_failed(&conv_id, &msg_id)),
+                }
+            });
+        }
+        Cmd::OpenMedia { conv_id, media } => {
+            tokio::spawn(async move {
+                if let Err(e) = open_media(&c, &media).await {
+                    let msg = crate::i18n::trf("The file could not be opened: {}", &[&e]);
+                    ui::post(move |s| s.chat_error(&conv_id, &msg));
+                }
+            });
+        }
+        Cmd::SaveMedia { conv_id, media, parent } => {
+            tokio::spawn(async move {
+                if let Err(e) = save_media(&c, &media, parent, &conv_id).await {
+                    let msg = crate::i18n::trf("The file could not be saved: {}", &[&e]);
+                    ui::post(move |s| s.chat_error(&conv_id, &msg));
+                }
+            });
+        }
+        Cmd::PickAndSend { conv, parent } => {
+            tokio::spawn(async move {
+                let id = conv.id.clone();
+                if let Err(e) = pick_and_send(&c, &conv, parent).await {
+                    let msg = crate::i18n::trf("Sending failed: {}", &[&e]);
+                    ui::post(move |s| s.chat_error(&id, &msg));
+                }
+            });
+        }
+        Cmd::SendImage { conv, width, height, rgba } => {
+            tokio::spawn(async move {
+                let id = conv.id.clone();
+                let png = tokio::task::spawn_blocking(move || media::encode_png(width, height, rgba))
+                    .await
+                    .ok()
+                    .flatten();
+                let result = match png {
+                    Some(png) => send_file(&c, &conv, png, "image.png", "image/png").await,
+                    None => Err(crate::i18n::tr("the pasted image could not be read.").to_string()),
+                };
+                if let Err(e) = result {
+                    let msg = crate::i18n::trf("Sending failed: {}", &[&e]);
+                    ui::post(move |s| s.chat_error(&id, &msg));
+                }
+            });
+        }
+        Cmd::Retry { .. } | Cmd::Pair | Cmd::Unpair => {}
+    }
+}
+
+/// Plus gros fichier complet téléchargé pour n'en faire qu'une vignette.
+const THUMB_SOURCE_MAX: i64 = 25 << 20;
+
+/// Vignettes téléchargées et décodées en même temps, au plus (une conversation pleine de
+/// photos ne charge pas tout d'un coup en mémoire).
+static THUMB_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(3);
+
+/// Vignette d'une image : l'aperçu si le téléphone en a envoyé un, sinon le fichier
+/// complet (pas trop gros), sinon le petit aperçu en clair.
+async fn fetch_thumbnail(c: &Client, m: &Media, scale: f32) -> Option<media::Thumbnail> {
+    let _slot = THUMB_SLOTS.acquire().await.ok()?;
+    let bytes = if !m.preview_id.is_empty() {
+        c.download_media(&m.preview_id, &m.preview_key).await.ok()
+    } else if m.availability() == MediaAvailability::Full && m.size <= THUMB_SOURCE_MAX {
+        c.download_media(&m.media_id, &m.key).await.ok()
+    } else {
+        None
+    };
+    let inline = m.inline_preview.clone();
+    tokio::task::spawn_blocking(move || {
+        // HEIC et autres formats non lus : le petit aperçu en clair, s'il y en a un.
+        bytes
+            .as_deref()
+            .and_then(|b| media::thumbnail(b, scale))
+            .or_else(|| (!inline.is_empty()).then(|| media::thumbnail(&inline, scale)).flatten())
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+/// Télécharge la meilleure version disponible de la pièce jointe.
+async fn download(c: &Client, m: &Media) -> Result<Vec<u8>, String> {
+    if m.availability() == MediaAvailability::Pending {
+        return Err(crate::i18n::tr("the phone has not received it yet.").into());
+    }
+    c.download(m).await.map_err(|e| e.to_string())
+}
+
+/// Copie dans le dossier temporaire, ouverte par l'application de Windows. Le nom et
+/// l'extension viennent du type MIME, jamais du nom choisi par l'expéditeur.
+async fn open_media(c: &Client, m: &Media) -> Result<(), String> {
+    let mime = m.mime_type().to_string();
+    if !media::can_open(&mime) {
+        return Err(crate::i18n::tr("this type of file can only be saved.").into());
+    }
+    let bytes = download(c, m).await?;
+    let name = media::safe_file_name(&m.file_name, &mime);
+    tokio::task::spawn_blocking(move || {
+        std::fs::create_dir_all(media::temp_dir()).map_err(|e| e.to_string())?;
+        let path = media::free_temp_path(&name);
+        std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+        win::open(&path.to_string_lossy());
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// « Enregistrer sous » puis téléchargement.
+async fn save_media(c: &Client, m: &Media, parent: isize, conv_id: &str) -> Result<(), String> {
+    let mime = m.mime_type().to_string();
+    let name = media::safe_file_name(&m.file_name, &mime);
+    let ext = media::ext_for_mime(&mime);
+    let picked = tokio::task::spawn_blocking(move || {
+        let mut d = rfd::FileDialog::new().set_file_name(&name);
+        if ext != "bin" {
+            d = d.add_filter(ext.to_uppercase(), &[ext]);
+        }
+        if parent != 0 {
+            d = d.set_parent(&win::Parent(parent));
+        }
+        d.save_file()
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    let Some(path) = picked else { return Ok(()) };
+    let id = conv_id.to_string();
+    ui::post(move |s| s.chat_info(&id, crate::i18n::tr("Downloading…")));
+    let result = async {
+        let bytes = download(c, m).await?;
+        tokio::fs::write(&path, bytes).await.map_err(|e| e.to_string())
+    }
+    .await;
+    let id = conv_id.to_string();
+    ui::post(move |s| s.chat_info(&id, ""));
+    result
+}
+
+/// Boîte « Ouvrir », puis envoi.
+async fn pick_and_send(c: &Client, conv: &Conversation, parent: isize) -> Result<(), String> {
+    let picked = tokio::task::spawn_blocking(move || {
+        let mut d = rfd::FileDialog::new();
+        if parent != 0 {
+            d = d.set_parent(&win::Parent(parent));
+        }
+        d.pick_file()
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    let Some(path) = picked else { return Ok(()) };
+    let len = tokio::fs::metadata(&path).await.map_err(|e| e.to_string())?.len();
+    if len > media::SEND_MAX_BYTES {
+        return Err(crate::i18n::trf("file too large (more than {} MB).", &[&(media::SEND_MAX_BYTES >> 20)]));
+    }
+    let data = tokio::fs::read(&path).await.map_err(|e| e.to_string())?;
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("fichier").to_string();
+    send_file(c, conv, data, &name, media::mime_for_path(&path)).await
+}
+
+/// Chiffre et dépose le fichier, puis l'envoie dans la conversation.
+async fn send_file(c: &Client, conv: &Conversation, data: Vec<u8>, name: &str, mime: &str) -> Result<(), String> {
+    let id = conv.id.clone();
+    ui::post(move |s| s.chat_info(&id, crate::i18n::tr("Sending the file…")));
+    let result = async {
+        let m = c.upload_media(&data, name, mime).await.map_err(|e| e.to_string())?;
+        let o = c
+            .send_message(OutgoingMessage::new(conv, "").with_media(m))
+            .await
+            .map_err(|e| e.to_string())?;
+        if o.result != SendResult::Accepted {
+            return Err(crate::i18n::trf("Sending refused by the phone ({}).", &[&format!("{:?}", o.result)]));
+        }
+        Ok(())
+    }
+    .await;
+    let id = conv.id.clone();
+    ui::post(move |s| s.chat_info(&id, ""));
+    result
+}

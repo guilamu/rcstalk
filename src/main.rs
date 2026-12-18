@@ -1,0 +1,68 @@
+// RCSTalk : client SMS/RCS de bureau à petites fenêtres.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod backend;
+mod dpapi;
+mod i18n;
+mod login;
+mod media;
+mod settings;
+mod tray;
+mod ui;
+mod win;
+
+slint::include_modules!();
+
+/// Journaux détaillés du protocole (jamais les cookies) seulement en mise au point.
+#[cfg(debug_assertions)]
+const DEFAULT_LOGS: &str = "warn,gmessages_proto=debug";
+#[cfg(not(debug_assertions))]
+const DEFAULT_LOGS: &str = "warn";
+
+fn main() -> Result<(), slint::PlatformError> {
+    // Processus fils de la connexion Google : rien d'autre ne doit écrire sur la sortie.
+    if std::env::args().any(|a| a == login::ARG) {
+        login::run_window();
+    }
+
+    // Mode démonstration (captures d'écran) : données fictives, sans téléphone.
+    let args: Vec<String> = std::env::args().collect();
+    let demo = args.iter().any(|a| a == "--demo");
+    if demo {
+        settings::set_demo();
+    }
+
+    // Une seule instance : un second lancement montre la fenêtre de la première.
+    if !demo && !win::claim_single_instance() {
+        return Ok(());
+    }
+
+    tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| DEFAULT_LOGS.into()),
+        )
+        .init();
+
+    let settings = if demo {
+        ui::demo::settings(args.iter().any(|a| a == "--dark"))
+    } else {
+        settings::Settings::load()
+    };
+    let main = MainWindow::new()?;
+    i18n::set(&settings.language);
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    // Affiche la liste, sauf démarrage caché près de l'horloge.
+    ui::init(&main, cmd_tx, settings);
+    if demo {
+        ui::demo::spawn(cmd_rx);
+        let shots = args.iter().position(|a| a == "--shots").and_then(|i| args.get(i + 1)).map(Into::into);
+        ui::demo::start(shots);
+    } else {
+        backend::spawn(cmd_rx);
+    }
+
+    // Tourne même sans fenêtre visible (icône près de l'horloge) ; « Quitter » l'arrête.
+    slint::run_event_loop_until_quit()
+}

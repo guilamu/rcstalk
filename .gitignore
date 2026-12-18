@@ -1,0 +1,13 @@
+# Build output
+/target/
+
+# Local build settings (target directory on this PC)
+/.cargo/
+
+# Private working notes (French) and AI reviews
+/LISEZ-MOI.md
+/REPRISE.md
+/revues/
+
+# Raw screenshots (the montages in captures/ are kept)
+/captures/brut/

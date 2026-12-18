@@ -1,0 +1,2118 @@
+//! Côté interface : état tenu dans le fil de l'interface, conversations (dans la fenêtre
+//! principale ou dans leur propre fenêtre), alerte, icône près de l'horloge, paramètres.
+
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use chrono::{Local, TimeZone};
+use gmessages_proto::{Contact, Conversation, Cursor, Folder, Media, MediaAvailability, Message, Timestamp};
+use slint::{ComponentHandle, Image, Model, ModelRc, PhysicalPosition, PhysicalSize, VecModel};
+use tokio::sync::mpsc::UnboundedSender;
+use tray_icon::menu::MenuEvent;
+use tray_icon::{MouseButton, MouseButtonState, TrayIconEvent};
+
+use crate::backend::Cmd;
+use crate::settings::{Geometry, Settings};
+use crate::tray::{self, Tray};
+use crate::{media, win};
+use crate::{AlertWindow, ChatWindow, ContactItem, ConvItem, MainWindow, MsgItem, Prefs, SettingsWindow};
+
+pub mod demo;
+
+/// « écrit… » disparaît au bout de ce délai si la fin de frappe n'arrive pas.
+const TYPING_TIMEOUT: Duration = Duration::from_secs(15);
+/// Nombre de conversations récentes dans le menu de l'icône.
+const TRAY_RECENT: usize = 6;
+
+/// Vignette d'une image : celle du côté réseau (taille d'affichage normale × échelle de
+/// l'écran) et, si la vue est plus étroite, sa copie réduite (avec lissage).
+struct Thumb {
+    src: slint::SharedPixelBuffer<slint::Rgba8Pixel>,
+    /// Taille d'affichage normale, en points.
+    w: f32,
+    h: f32,
+    /// Dernière image donnée à l'interface et sa largeur en points.
+    shown: Option<(f32, Image)>,
+}
+
+impl Thumb {
+    /// Image, largeur et hauteur (points) pour une vue où l'image tient en `max` de large.
+    fn fit(&mut self, max: f32) -> (Image, f32, f32) {
+        let target = self.w.min(max).max(16.0);
+        let h = self.h * target / self.w;
+        if let Some((w, img)) = &self.shown {
+            if (w - target).abs() < 0.5 {
+                return (img.clone(), target, h);
+            }
+        }
+        let img = if target >= self.w - 0.5 {
+            Image::from_rgba8(self.src.clone())
+        } else {
+            let k = target / self.w;
+            let pw = ((self.src.width() as f32 * k).round() as u32).max(1);
+            let ph = ((self.src.height() as f32 * k).round() as u32).max(1);
+            match image::RgbaImage::from_raw(self.src.width(), self.src.height(), self.src.as_bytes().to_vec()) {
+                Some(src) => {
+                    let small = image::imageops::resize(&src, pw, ph, image::imageops::FilterType::Triangle);
+                    Image::from_rgba8(slint::SharedPixelBuffer::clone_from_slice(small.as_raw(), pw, ph))
+                }
+                None => Image::from_rgba8(self.src.clone()),
+            }
+        };
+        self.shown = Some((target, img.clone()));
+        (img, target, h)
+    }
+}
+
+/// Où s'affiche une conversation ouverte.
+enum View {
+    /// Dans sa propre fenêtre.
+    Window(ChatWindow),
+    /// À la place de la liste, dans la fenêtre principale.
+    Main,
+}
+
+struct Chat {
+    view: View,
+    /// Copie à jour de la conversation (elle peut quitter la liste, archivée par exemple).
+    conv: Conversation,
+    model: Rc<VecModel<MsgItem>>,
+    /// (horodatage, id) de chaque ligne du modèle, dans l'ordre.
+    keys: Vec<(i64, String)>,
+    /// Curseur des messages plus anciens ; `None` : début de l'historique atteint.
+    older: Option<Cursor>,
+    loading_older: bool,
+    /// La première page est arrivée (les suivantes, après reconnexion, gardent le curseur).
+    loaded: bool,
+    /// Libération d'une fenêtre de conversation fermée depuis un moment.
+    release_timer: slint::Timer,
+    /// Première pièce jointe de chaque message.
+    media: HashMap<String, Media>,
+    /// Vignettes chargées, par message, avec leur taille d'affichage en points.
+    images: HashMap<String, Thumb>,
+    /// Largeur maximale d'une image dans la vue (points), donnée par l'interface.
+    img_max: f32,
+    /// Vignette demandée, par message : clé (média, aperçu) de la demande. Une clé qui
+    /// change (MMS enfin reçu par le téléphone) fait redemander.
+    requested: HashMap<String, String>,
+}
+
+impl Chat {
+    fn new(view: View, conv: Conversation, model: Rc<VecModel<MsgItem>>) -> Chat {
+        Chat {
+            view,
+            conv,
+            model,
+            keys: Vec::new(),
+            older: None,
+            loading_older: false,
+            loaded: false,
+            release_timer: slint::Timer::default(),
+            media: HashMap::new(),
+            images: HashMap::new(),
+            img_max: f32::INFINITY,
+            requested: HashMap::new(),
+        }
+    }
+    fn set_info(&self, main: &MainWindow, v: &str) {
+        match &self.view {
+            View::Window(w) => w.set_info(v.into()),
+            View::Main => main.set_chat_info(v.into()),
+        }
+    }
+    /// Fenêtre parente des boîtes Ouvrir / Enregistrer sous (0 : aucune).
+    fn parent(&self, main: &MainWindow) -> isize {
+        win::hwnd(self.window(main)).map_or(0, |h| h as isize)
+    }
+    /// Affiche ou non « Charger plus » selon le curseur et la demande en cours.
+    fn show_older(&self, main: &MainWindow) {
+        let (has, loading) = (self.older.is_some(), self.loading_older);
+        match &self.view {
+            View::Window(w) => {
+                w.set_has_older(has);
+                w.set_loading_older(loading);
+            }
+            View::Main => {
+                main.set_chat_has_older(has);
+                main.set_chat_loading_older(loading);
+            }
+        }
+    }
+    /// Messages anciens ajoutés en haut : la vue garde sous les yeux ce qu'on lisait.
+    fn keep_position_later(&self, main: &MainWindow) {
+        match &self.view {
+            View::Window(w) => {
+                let weak = w.as_weak();
+                slint::Timer::single_shot(Duration::from_millis(40), move || {
+                    if let Some(w) = weak.upgrade() {
+                        w.set_older_tick(w.get_older_tick().wrapping_add(1));
+                    }
+                });
+            }
+            View::Main => {
+                let weak = main.as_weak();
+                slint::Timer::single_shot(Duration::from_millis(40), move || {
+                    if let Some(m) = weak.upgrade() {
+                        m.set_chat_older_tick(m.get_chat_older_tick().wrapping_add(1));
+                    }
+                });
+            }
+        }
+    }
+    fn set_name(&self, main: &MainWindow, v: &str) {
+        match &self.view {
+            View::Window(w) => w.set_name(v.into()),
+            View::Main => main.set_chat_name(v.into()),
+        }
+    }
+    fn set_read_only(&self, main: &MainWindow, v: bool) {
+        match &self.view {
+            View::Window(w) => w.set_read_only(v),
+            View::Main => main.set_chat_read_only(v),
+        }
+    }
+    fn set_typing(&self, main: &MainWindow, v: bool) {
+        match &self.view {
+            View::Window(w) => w.set_typing(v),
+            View::Main => main.set_chat_typing(v),
+        }
+    }
+    fn set_error(&self, main: &MainWindow, v: &str) {
+        match &self.view {
+            View::Window(w) => w.set_error(v.into()),
+            View::Main => main.set_chat_error(v.into()),
+        }
+    }
+    fn set_draft(&self, main: &MainWindow, v: &str) {
+        match &self.view {
+            View::Window(w) => w.set_draft(v.into()),
+            View::Main => main.set_chat_draft(v.into()),
+        }
+    }
+    fn draft(&self, main: &MainWindow) -> String {
+        match &self.view {
+            View::Window(w) => w.get_draft().into(),
+            View::Main => main.get_chat_draft().into(),
+        }
+    }
+    fn window<'a>(&'a self, main: &'a MainWindow) -> &'a slint::Window {
+        match &self.view {
+            View::Window(w) => w.window(),
+            View::Main => main.window(),
+        }
+    }
+    /// À l'écran (ni cachée ni réduite, ni recouverte par la liste) : on peut marquer comme lu.
+    fn shown(&self, main: &MainWindow) -> bool {
+        let w = self.window(main);
+        let on_screen = w.is_visible() && !w.is_minimized();
+        match self.view {
+            View::Window(_) => on_screen,
+            View::Main => on_screen && main.get_view() == "chat",
+        }
+    }
+    /// La personne regarde cette conversation : pas d'alerte.
+    fn looked_at(&self, main: &MainWindow) -> bool {
+        self.shown(main) && win::is_foreground(self.window(main))
+    }
+}
+
+pub struct State {
+    main: MainWindow,
+    cmd: UnboundedSender<Cmd>,
+    settings: Settings,
+    convs: Vec<Conversation>,
+    conv_model: Rc<VecModel<ConvItem>>,
+    filter: String,
+    typing: HashMap<String, Instant>,
+    chats: HashMap<String, Chat>,
+    /// Conversation affichée dans la fenêtre principale.
+    inline: Option<String>,
+    /// Brouillons des conversations quittées par « Retour ».
+    drafts: HashMap<String, String>,
+    contacts: Option<Vec<Contact>>,
+    contacts_requested: bool,
+    /// Connecté au téléphone (la liste peut s'afficher avant, depuis la copie).
+    connected: bool,
+    /// Conversations reçues en direct depuis la connexion.
+    live: HashSet<String>,
+    /// Dernier message marqué lu par conversation (évite de le redemander).
+    read_sent: HashMap<String, String>,
+    /// Dernière fois que la fenêtre principale était au premier plan.
+    main_fg_at: Option<Instant>,
+    /// Toutes les pages de contacts sont arrivées.
+    contacts_done: bool,
+    contact_model: Rc<VecModel<ContactItem>>,
+    settings_win: Option<SettingsWindow>,
+    tray: Option<Tray>,
+    alert: Option<AlertWindow>,
+    alert_conv: Option<String>,
+    /// Messages qui ont déjà déclenché une alerte.
+    notified: HashSet<String>,
+    /// « écrit… » : relevé toutes les 5 s, seulement tant que quelqu'un écrit.
+    typing_timer: slint::Timer,
+    /// Fin d'affichage de l'alerte.
+    alert_timer: slint::Timer,
+    /// Fenêtre au premier plan au dernier changement (poignée Windows).
+    last_foreground: isize,
+}
+
+thread_local! {
+    static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
+}
+
+fn with<R>(f: impl FnOnce(&mut State) -> R) -> Option<R> {
+    STATE.with(|s| s.borrow_mut().as_mut().map(f))
+}
+
+/// Exécute `f` dans le fil de l'interface (appelé depuis le côté réseau).
+pub fn post(f: impl FnOnce(&mut State) + Send + 'static) {
+    let _ = slint::invoke_from_event_loop(move || {
+        with(f);
+    });
+}
+
+pub fn init(main: &MainWindow, cmd: UnboundedSender<Cmd>, settings: Settings) {
+    let conv_model = Rc::new(VecModel::default());
+    main.set_conversations(ModelRc::from(conv_model.clone()));
+    let contact_model = Rc::new(VecModel::default());
+    main.set_contacts(ModelRc::from(contact_model.clone()));
+
+    main.on_open_conversation(|id| {
+        with(|s| s.open_chat(id.as_str()));
+    });
+    main.on_filter_changed(|t| {
+        with(|s| {
+            s.filter = t.to_lowercase();
+            s.refresh_list();
+        });
+    });
+    let c = cmd.clone();
+    main.on_retry(move |forget| {
+        let _ = c.send(Cmd::Retry { forget });
+    });
+    let c = cmd.clone();
+    main.on_pair(move || {
+        let _ = c.send(Cmd::Pair);
+    });
+    main.on_chat_send(|text| {
+        let text = text.trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        with(|s| {
+            if let Some(id) = s.inline.clone() {
+                s.send_from_chat(&id, text);
+            }
+        });
+    });
+    main.on_chat_back(|| {
+        with(|s| s.close_inline());
+    });
+    main.on_chat_load_older(|| {
+        with(|s| {
+            if let Some(id) = s.inline.clone() {
+                s.load_older(&id);
+            }
+        });
+    });
+    main.on_chat_open_link(|l| media_open_link(l.as_str()));
+    main.on_chat_open_media(|id| {
+        with(|s| {
+            if let Some(c) = s.inline.clone() {
+                s.open_media(&c, id.as_str(), false);
+            }
+        });
+    });
+    main.on_chat_save_media(|id| {
+        with(|s| {
+            if let Some(c) = s.inline.clone() {
+                s.open_media(&c, id.as_str(), true);
+            }
+        });
+    });
+    main.on_chat_attach(|| {
+        with(|s| {
+            if let Some(c) = s.inline.clone() {
+                s.attach(&c);
+            }
+        });
+    });
+    // Appelé aussi pendant la création de la vue (État déjà emprunté) : traité juste après.
+    main.on_chat_image_width(|w| {
+        post(move |s| {
+            if let Some(c) = s.inline.clone() {
+                s.image_width(&c, w);
+            }
+        });
+    });
+    main.on_chat_paste_image(|| {
+        with(|s| s.inline.clone().is_some_and(|c| s.paste_image(&c))).unwrap_or(false)
+    });
+    main.on_new_conversation(|| {
+        with(|s| s.open_new());
+    });
+    main.on_new_query_changed(|q| {
+        with(|s| s.filter_contacts(q.as_str()));
+    });
+    main.on_start_conversation(|n| {
+        with(|s| s.start_conversation(n.as_str()));
+    });
+    main.on_new_accepted(|| {
+        with(|s| s.start_first_contact());
+    });
+    main.on_back_to_list(|| {
+        with(|s| {
+            s.main.set_view("list".into());
+            s.contact_model.set_vec(Vec::new());
+        });
+    });
+    main.on_open_settings(|| {
+        with(|s| s.open_settings());
+    });
+    let prefs = main.global::<Prefs>();
+    prefs.on_changed(|| {
+        with(|s| s.settings_changed(false));
+    });
+    prefs.on_unpair(|| {
+        with(|s| s.unpair());
+    });
+    main.window().on_close_requested(|| {
+        with(|s| s.main_close_requested()).unwrap_or(slint::CloseRequestResponse::HideWindow)
+    });
+
+    if let Some(g) = settings.main_window.filter(|g| on_screen(g)) {
+        main.window().set_position(PhysicalPosition::new(g.x, g.y));
+        main.window().set_size(PhysicalSize::new(g.width, g.height));
+    }
+
+    // Aucune minuterie permanente : icône, menu, second lancement et changement de fenêtre
+    // au premier plan arrivent par des événements (le processus dort au repos).
+    TrayIconEvent::set_event_handler(Some(|e: TrayIconEvent| {
+        if let TrayIconEvent::Click {
+            button: MouseButton::Left,
+            button_state: MouseButtonState::Up,
+            ..
+        } = e
+        {
+            post(|s| s.tray_clicked());
+        }
+    }));
+    MenuEvent::set_event_handler(Some(std::sync::Arc::new(|e: MenuEvent| {
+        let id = e.id.0;
+        post(move |s| s.menu_chosen(&id));
+    })));
+    win::on_show_requested(|| post(|s| s.show_main()));
+    win::on_foreground_changed(|h| post(move |s| s.foreground_changed(h)));
+
+    let tray = if settings.tray_enabled && !crate::settings::demo() {
+        Tray::new(settings.monochrome_icon, false)
+    } else {
+        None
+    };
+    let start_hidden = settings.tray_enabled && settings.start_in_tray && tray.is_some();
+
+    STATE.with(|st| {
+        *st.borrow_mut() = Some(State {
+            main: main.clone_strong(),
+            cmd,
+            settings,
+            convs: Vec::new(),
+            conv_model,
+            filter: String::new(),
+            typing: HashMap::new(),
+            chats: HashMap::new(),
+            inline: None,
+            drafts: HashMap::new(),
+            contacts: None,
+            contacts_requested: false,
+            connected: false,
+            live: HashSet::new(),
+            read_sent: HashMap::new(),
+            main_fg_at: None,
+            contacts_done: false,
+            contact_model,
+            settings_win: None,
+            tray,
+            alert: None,
+            alert_conv: None,
+            notified: HashSet::new(),
+            typing_timer: slint::Timer::default(),
+            alert_timer: slint::Timer::default(),
+            last_foreground: 0,
+        })
+    });
+    with(|s| s.apply_theme(false));
+    if !start_hidden {
+        with(|s| s.show_main());
+    }
+}
+
+/// La position enregistrée tombe encore sur un écran (un écran a pu être débranché).
+fn on_screen(g: &Geometry) -> bool {
+    let (l, t, r, b) = win::virtual_screen();
+    g.width > 100 && g.height > 100 && g.x + 50 < r && g.y + 20 < b && g.x + g.width as i32 > l + 50 && g.y >= t - 10
+}
+
+impl State {
+    // ------------------------------------------------------------ fenêtre principale
+
+    fn show_main(&mut self) {
+        let w = self.main.window();
+        if w.is_minimized() {
+            w.set_minimized(false);
+        }
+        let _ = self.main.show();
+        let hide = self.settings.tray_enabled && self.settings.hide_from_taskbar && self.tray.is_some();
+        win::set_in_taskbar(w, !hide);
+        win::bring_to_front(w);
+    }
+
+    fn save_main_geometry(&mut self) {
+        let w = self.main.window();
+        if !w.is_visible() || w.is_minimized() {
+            return;
+        }
+        let p = w.position();
+        let s = w.size();
+        self.settings.main_window = Some(Geometry {
+            x: p.x,
+            y: p.y,
+            width: s.width,
+            height: s.height,
+        });
+        self.settings.save();
+    }
+
+    fn main_close_requested(&mut self) -> slint::CloseRequestResponse {
+        self.save_main_geometry();
+        if self.tray.is_some() {
+            if !self.settings.seen_tray_hint {
+                self.settings.seen_tray_hint = true;
+                self.settings.save();
+                self.show_alert(
+                    None,
+                    crate::i18n::tr("RCSTalk is still running"),
+                    crate::i18n::tr("Click its icon near the clock to reopen the window. “Quit” is in the icon's menu (right-click)."),
+                    false,
+                );
+            }
+        } else {
+            self.quit();
+        }
+        slint::CloseRequestResponse::HideWindow
+    }
+
+    fn quit(&mut self) {
+        self.save_main_geometry();
+        self.settings.save();
+        self.tray = None;
+        let _ = slint::quit_event_loop();
+    }
+
+    pub fn show_state(&mut self, state: &str, text: &str) {
+        if state == "choose" {
+            self.reset();
+        }
+        self.connected = state == "ready";
+        if state == "ready" {
+            self.live.clear();
+        }
+        // (Re)connexion avec une liste déjà affichée : on la garde, l'état passe en bas.
+        if matches!(state, "connecting" | "error") && self.main.get_state() == "ready" && !self.convs.is_empty() {
+            self.main.set_status_text(text.into());
+            return;
+        }
+        self.main.set_state(state.into());
+        self.main.set_status_text(text.into());
+        if matches!(state, "choose" | "emoji") && !self.main.window().is_visible() {
+            self.show_main();
+        }
+        self.set_paired(state == "ready");
+    }
+
+    /// Nouvelle association : rien de l'ancien téléphone ne doit rester affiché.
+    fn reset(&mut self) {
+        for chat in self.chats.values() {
+            if let View::Window(w) = &chat.view {
+                let _ = w.hide();
+            }
+        }
+        self.chats.clear();
+        self.inline = None;
+        self.drafts.clear();
+        self.convs.clear();
+        self.typing.clear();
+        self.contacts = None;
+        self.contacts_requested = false;
+        self.contacts_done = false;
+        self.live.clear();
+        self.read_sent.clear();
+        self.filter.clear();
+        self.main.set_new_query("".into());
+        self.contact_model.set_vec(Vec::new());
+        self.alert_conv = None;
+        self.notified.clear();
+        self.hide_alert();
+        self.main.set_view("list".into());
+        self.refresh_list();
+    }
+
+    pub fn show_emoji(&mut self, emoji: &str) {
+        self.main.set_emoji(emoji.into());
+        self.main.set_has_emoji_image(false);
+        self.show_state(
+            "emoji",
+            crate::i18n::tr("Your phone is showing a pairing request."),
+        );
+    }
+
+    pub fn set_emoji_image(&mut self, svg: &[u8]) {
+        if let Ok(img) = Image::load_from_svg_data(svg) {
+            self.main.set_emoji_image(img);
+            self.main.set_has_emoji_image(true);
+        }
+    }
+
+    pub fn set_footer(&mut self, text: &str) {
+        if self.main.get_state() == "ready" {
+            self.main.set_status_text(text.into());
+        }
+    }
+
+    // ------------------------------------------------------------ liste
+
+    /// Liste initiale, fusionnée avec les mises à jour arrivées pendant son chargement.
+    pub fn set_conversations(&mut self, v: Vec<Conversation>) {
+        let live = &self.live;
+        for c in v {
+            match self.convs.iter_mut().find(|x| x.id == c.id) {
+                Some(x) if live.contains(&c.id) && x.last_activity.as_micros() >= c.last_activity.as_micros() => {}
+                Some(x) => *x = c,
+                None => self.convs.push(c),
+            }
+        }
+        self.refresh_list();
+    }
+
+    /// Liste de la fois précédente, affichée en attendant le téléphone.
+    pub fn show_cached(&mut self, v: Vec<Conversation>) {
+        if v.is_empty() || self.main.get_state() == "ready" {
+            return;
+        }
+        self.convs = v;
+        self.refresh_list();
+        self.main.set_state("ready".into());
+        self.main.set_status_text(crate::i18n::tr("Connecting to the phone…").into());
+    }
+
+    /// Toutes les pages sont arrivées : les conversations de la copie qui n'existent plus
+    /// (archivées, supprimées) disparaissent.
+    pub fn conversations_complete(&mut self, ids: &HashSet<String>) {
+        let live = &self.live;
+        self.convs.retain(|c| ids.contains(&c.id) || live.contains(&c.id));
+        self.refresh_list();
+    }
+
+    pub fn upsert_conversation(&mut self, c: Conversation) {
+        self.live.insert(c.id.clone());
+        self.convs.retain(|x| x.id != c.id);
+        if let Some(chat) = self.chats.get_mut(&c.id) {
+            chat.set_name(&self.main, &c.name);
+            chat.set_read_only(&self.main, c.read_only || c.is_deleted());
+            chat.conv = c.clone();
+        }
+        if !c.is_deleted() && c.folder() == Some(Folder::Inbox) {
+            self.convs.push(c);
+        }
+        self.refresh_list();
+    }
+
+    fn refresh_list(&mut self) {
+        let today = Local::now().date_naive();
+        self.convs
+            .sort_by_key(|c| std::cmp::Reverse(c.last_activity.as_micros()));
+        let items: Vec<ConvItem> = self
+            .convs
+            .iter()
+            .filter(|c| {
+                self.filter.is_empty()
+                    || c.name.to_lowercase().contains(&self.filter)
+                    || c.preview
+                        .as_ref()
+                        .is_some_and(|p| p.text.to_lowercase().contains(&self.filter))
+            })
+            .map(|c| ConvItem {
+                id: c.id.as_str().into(),
+                name: c.name.as_str().into(),
+                initials: initials(&c.name, c.is_group).into(),
+                preview: c
+                    .preview
+                    .as_ref()
+                    .map(|p| {
+                        let t = one_line(&p.text);
+                        if p.from_me { crate::i18n::trf("Me: {}", &[&t]) } else { t }
+                    })
+                    .unwrap_or_default()
+                    .into(),
+                time: short_time(c.last_activity, today).into(),
+                unread: c.unread,
+                typing: self.typing.contains_key(&c.id),
+            })
+            .collect();
+        self.conv_model.set_vec(items);
+        self.update_tray();
+    }
+
+    // ------------------------------------------------------------ conversations
+
+    pub fn open_chat(&mut self, id: &str) {
+        if let Some(chat) = self.chats.get(id) {
+            match &chat.view {
+                View::Window(w) => {
+                    if w.window().is_minimized() {
+                        w.window().set_minimized(false);
+                    }
+                    let _ = w.show();
+                    win::bring_to_front(w.window());
+                }
+                View::Main => {
+                    self.main.set_view("chat".into());
+                    self.show_main();
+                }
+            }
+            return;
+        }
+        let Some(conv) = self.convs.iter().find(|c| c.id == id).cloned() else {
+            return;
+        };
+        self.open_conv(conv);
+    }
+
+    fn open_conv(&mut self, conv: Conversation) {
+        if self.settings.conversations_in_windows {
+            self.open_in_window(conv);
+        } else {
+            self.open_inline(conv);
+        }
+    }
+
+    fn open_in_window(&mut self, conv: Conversation) {
+        let Ok(w) = ChatWindow::new() else { return };
+        if let Some(dark) = self.theme_dark(false) {
+            w.invoke_set_dark(dark);
+        }
+        let model = Rc::new(VecModel::default());
+        w.set_messages(ModelRc::from(model.clone()));
+        w.set_name(conv.name.as_str().into());
+        w.set_read_only(conv.read_only);
+        w.set_typing(self.typing.contains_key(&conv.id));
+        w.set_typing_label(typing_label(&conv).into());
+        w.set_draft(self.drafts.remove(&conv.id).unwrap_or_default().into());
+        if let Some(g) = self.settings.chat_window {
+            w.window().set_size(PhysicalSize::new(g.width, g.height));
+        }
+
+        let conv_id = conv.id.clone();
+        w.on_send(move |text| {
+            let text = text.trim().to_string();
+            if text.is_empty() {
+                return;
+            }
+            with(|s| s.send_from_chat(&conv_id, text));
+        });
+        let conv_id = conv.id.clone();
+        w.on_load_older(move || {
+            with(|s| s.load_older(&conv_id));
+        });
+        w.on_open_link(|l| media_open_link(l.as_str()));
+        let conv_id = conv.id.clone();
+        w.on_open_media(move |id| {
+            with(|s| s.open_media(&conv_id, id.as_str(), false));
+        });
+        let conv_id = conv.id.clone();
+        w.on_save_media(move |id| {
+            with(|s| s.open_media(&conv_id, id.as_str(), true));
+        });
+        let conv_id = conv.id.clone();
+        w.on_attach(move || {
+            with(|s| s.attach(&conv_id));
+        });
+        let conv_id = conv.id.clone();
+        w.on_paste_image(move || with(|s| s.paste_image(&conv_id)).unwrap_or(false));
+        let conv_id = conv.id.clone();
+        w.on_image_width(move |px| {
+            let conv_id = conv_id.clone();
+            post(move |s| s.image_width(&conv_id, px));
+        });
+        // Fermer une conversation la cache : elle se rouvre telle quelle pendant 10 minutes,
+        // puis la fenêtre, ses messages et ses images sont libérés (le brouillon reste).
+        let weak = w.as_weak();
+        let conv_id = conv.id.clone();
+        w.window().on_close_requested(move || {
+            if let Some(w) = weak.upgrade() {
+                let size = w.window().size();
+                let conv_id = conv_id.clone();
+                with(|s| {
+                    s.settings.chat_window = Some(Geometry {
+                        x: 0,
+                        y: 0,
+                        width: size.width,
+                        height: size.height,
+                    });
+                    s.settings.save();
+                    s.release_later(&conv_id);
+                });
+            }
+            slint::CloseRequestResponse::HideWindow
+        });
+
+        let _ = w.show();
+        let id = conv.id.clone();
+        self.chats.insert(id.clone(), Chat::new(View::Window(w), conv, model));
+        let _ = self.cmd.send(Cmd::LoadMessages(id));
+    }
+
+    fn open_inline(&mut self, conv: Conversation) {
+        self.close_inline();
+        let model = Rc::new(VecModel::default());
+        let m = &self.main;
+        m.set_chat_messages(ModelRc::from(model.clone()));
+        m.set_chat_name(conv.name.as_str().into());
+        m.set_chat_read_only(conv.read_only);
+        m.set_chat_typing(self.typing.contains_key(&conv.id));
+        m.set_chat_typing_label(typing_label(&conv).into());
+        m.set_chat_error("".into());
+        m.set_chat_info("".into());
+        m.set_chat_draft(self.drafts.remove(&conv.id).unwrap_or_default().into());
+        m.set_view("chat".into());
+        let id = conv.id.clone();
+        self.inline = Some(id.clone());
+        m.set_chat_has_older(false);
+        m.set_chat_loading_older(false);
+        self.chats.insert(id.clone(), Chat::new(View::Main, conv, model));
+        self.show_main();
+        let _ = self.cmd.send(Cmd::LoadMessages(id));
+    }
+
+    /// Fenêtre de conversation fermée : libérée si elle l'est encore dans 10 minutes.
+    fn release_later(&mut self, conv_id: &str) {
+        let Some(chat) = self.chats.get(conv_id) else { return };
+        let id = conv_id.to_string();
+        chat.release_timer.start(slint::TimerMode::SingleShot, Duration::from_secs(600), move || {
+            // Hors du rappel de la minuterie elle-même, qui appartient à la conversation.
+            let id = id.clone();
+            slint::Timer::single_shot(Duration::ZERO, move || {
+                with(|s| s.release_hidden(&id));
+            });
+        });
+    }
+
+    fn release_hidden(&mut self, conv_id: &str) {
+        let Some(chat) = self.chats.get(conv_id) else { return };
+        let View::Window(w) = &chat.view else { return };
+        if w.window().is_visible() {
+            return;
+        }
+        let draft = w.get_draft().to_string();
+        if !draft.is_empty() {
+            self.drafts.insert(conv_id.to_string(), draft);
+        }
+        self.chats.remove(conv_id);
+    }
+
+    /// « Retour » : la conversation de la fenêtre principale laisse la place à la liste.
+    fn close_inline(&mut self) {
+        if let Some(id) = self.inline.take() {
+            let draft = self.main.get_chat_draft().to_string();
+            if !draft.is_empty() {
+                self.drafts.insert(id.clone(), draft);
+            }
+            self.chats.remove(&id);
+            self.main.set_chat_messages(ModelRc::default());
+        }
+        self.main.set_view("list".into());
+    }
+
+    fn send_from_chat(&mut self, conv_id: &str, text: String) {
+        let ready = self.connected;
+        let Some(chat) = self.chats.get(conv_id) else { return };
+        if !ready {
+            chat.set_error(&self.main, crate::i18n::tr("Not connected to the phone: message not sent."));
+            return;
+        }
+        chat.set_error(&self.main, "");
+        chat.set_draft(&self.main, "");
+        let _ = self.cmd.send(Cmd::Send {
+            conv: chat.conv.clone(),
+            text,
+        });
+    }
+
+    /// Envoi refusé : le texte revient dans le champ (s'il est vide) et l'erreur s'affiche.
+    pub fn send_failed(&mut self, conv_id: &str, text: String, error: &str) {
+        if !self.chats.contains_key(conv_id) {
+            if let Some(conv) = self.convs.iter().find(|c| c.id == conv_id).cloned() {
+                self.open_conv(conv);
+            }
+        }
+        let Some(chat) = self.chats.get(conv_id) else {
+            self.set_footer(error);
+            return;
+        };
+        if chat.draft(&self.main).is_empty() {
+            chat.set_draft(&self.main, &text);
+        }
+        chat.set_error(&self.main, error);
+        match &chat.view {
+            View::Window(w) => {
+                let _ = w.show();
+            }
+            View::Main => self.show_main(),
+        }
+    }
+
+    /// Après une nouvelle connexion : recharge les conversations ouvertes.
+    pub fn reload_open_chats(&mut self) {
+        for id in self.chats.keys() {
+            let _ = self.cmd.send(Cmd::LoadMessages(id.clone()));
+        }
+    }
+
+    pub fn messages_loaded(&mut self, conv_id: &str, msgs: Vec<Message>, older: Option<Cursor>) {
+        let Some(chat) = self.chats.get_mut(conv_id) else { return };
+        let scale = chat.window(&self.main).scale_factor();
+        upsert_batch(chat, &msgs, &self.cmd, scale);
+        if !chat.loaded {
+            chat.loaded = true;
+            chat.older = older;
+            chat.show_older(&self.main);
+        }
+        scroll_later(chat, &self.main);
+        self.mark_read_looked_at();
+    }
+
+    /// « Charger plus » : la page qui précède le plus ancien message affiché.
+    fn load_older(&mut self, conv_id: &str) {
+        let connected = self.connected;
+        let Some(chat) = self.chats.get_mut(conv_id) else { return };
+        let Some(cursor) = chat.older.clone() else { return };
+        if chat.loading_older {
+            return;
+        }
+        if !connected {
+            chat.set_error(&self.main, crate::i18n::tr("Not connected to the phone."));
+            return;
+        }
+        chat.set_error(&self.main, "");
+        chat.loading_older = true;
+        chat.show_older(&self.main);
+        let _ = self.cmd.send(Cmd::LoadOlder {
+            conv_id: conv_id.to_string(),
+            cursor,
+        });
+    }
+
+    /// Réponse à « Charger plus » ; en cas d'erreur, le curseur reste pour réessayer.
+    pub fn older_loaded(&mut self, conv_id: &str, msgs: Vec<Message>, older: Option<Cursor>, error: Option<&str>) {
+        let Some(chat) = self.chats.get_mut(conv_id) else { return };
+        chat.loading_older = false;
+        chat.older = older;
+        let scale = chat.window(&self.main).scale_factor();
+        upsert_batch(chat, &msgs, &self.cmd, scale);
+        chat.show_older(&self.main);
+        if let Some(e) = error {
+            chat.set_error(&self.main, e);
+        } else {
+            chat.keep_position_later(&self.main);
+        }
+    }
+
+    /// Conversation non lue et regardée (fenêtre au premier plan) : lue sur le téléphone,
+    /// jusqu'à son message le plus récent. Appelé par la minuterie.
+    fn mark_read_looked_at(&mut self) {
+        for (id, chat) in &self.chats {
+            let unread = self.convs.iter().any(|c| c.id == *id && c.unread);
+            if !unread || !chat.looked_at(&self.main) {
+                continue;
+            }
+            let Some((_, last)) = chat.keys.last() else { continue };
+            if self.read_sent.get(id) == Some(last) {
+                continue;
+            }
+            self.read_sent.insert(id.clone(), last.clone());
+            let _ = self.cmd.send(Cmd::MarkRead {
+                conv_id: id.clone(),
+                msg_id: last.clone(),
+            });
+        }
+    }
+
+    /// « Tout marquer comme lu » (menu de l'icône) : chaque conversation non lue, jusqu'à
+    /// son message le plus récent ; la liste et la pastille se mettent à jour tout de suite.
+    fn mark_all_read(&mut self) {
+        if !self.connected {
+            return;
+        }
+        for c in self.convs.iter_mut().filter(|c| c.unread) {
+            let last = self
+                .chats
+                .get(&c.id)
+                .and_then(|chat| chat.keys.last().map(|k| k.1.clone()))
+                .unwrap_or_else(|| c.latest_message_id.clone());
+            if last.is_empty() {
+                continue;
+            }
+            c.unread = false;
+            self.read_sent.insert(c.id.clone(), last.clone());
+            let _ = self.cmd.send(Cmd::MarkRead { conv_id: c.id.clone(), msg_id: last });
+        }
+        self.refresh_list();
+    }
+
+    pub fn message_upserted(&mut self, m: Message, old: bool) {
+        let fresh = m.is_incoming() && !old;
+        let mut looked_at = false;
+        if let Some(chat) = self.chats.get_mut(&m.conversation_id) {
+            let scale = chat.window(&self.main).scale_factor();
+            if upsert_in_chat(chat, &m, &self.cmd, scale) {
+                scroll_later(chat, &self.main);
+            }
+            looked_at = chat.looked_at(&self.main);
+        }
+        if fresh && !looked_at && self.notified.insert(m.id.clone()) {
+            if self.notified.len() > 1000 {
+                self.notified.clear();
+                self.notified.insert(m.id.clone());
+            }
+            self.notify(&m);
+        }
+        if looked_at {
+            self.mark_read_looked_at();
+        }
+    }
+
+    pub fn set_typing(&mut self, conv_id: &str, typing: bool) {
+        if typing {
+            self.typing.insert(conv_id.to_string(), Instant::now());
+            if !self.typing_timer.running() {
+                self.typing_timer.start(slint::TimerMode::Repeated, Duration::from_secs(5), || {
+                    with(|s| s.expire_typing());
+                });
+            }
+        } else {
+            self.typing.remove(conv_id);
+            if self.typing.is_empty() {
+                self.typing_timer.stop();
+            }
+        }
+        if let Some(chat) = self.chats.get(conv_id) {
+            chat.set_typing(&self.main, typing);
+        }
+        // Seule la ligne de cette conversation change.
+        for i in 0..self.conv_model.row_count() {
+            if let Some(mut row) = self.conv_model.row_data(i) {
+                if row.id == conv_id {
+                    if row.typing != typing {
+                        row.typing = typing;
+                        self.conv_model.set_row_data(i, row);
+                    }
+                    break;
+                }
+            }
+        }
+    }
+
+    fn expire_typing(&mut self) {
+        let stale: Vec<String> = self
+            .typing
+            .iter()
+            .filter(|(_, t)| t.elapsed() > TYPING_TIMEOUT)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in stale {
+            self.set_typing(&id, false);
+        }
+    }
+
+    // ------------------------------------------------------------ pièces jointes
+
+    /// « Ouvrir » (ou un clic sur l'image) et « Enregistrer ».
+    fn open_media(&mut self, conv_id: &str, msg_id: &str, save: bool) {
+        let connected = self.connected;
+        let Some(chat) = self.chats.get(conv_id) else { return };
+        let Some(m) = chat.media.get(msg_id).cloned() else { return };
+        if !connected {
+            chat.set_error(&self.main, crate::i18n::tr("Not connected to the phone."));
+            return;
+        }
+        chat.set_error(&self.main, "");
+        let conv_id = conv_id.to_string();
+        let cmd = if save {
+            Cmd::SaveMedia { conv_id, media: Box::new(m), parent: chat.parent(&self.main) }
+        } else {
+            Cmd::OpenMedia { conv_id, media: Box::new(m) }
+        };
+        let _ = self.cmd.send(cmd);
+    }
+
+    /// Trombone : choisir un fichier et l'envoyer.
+    fn attach(&mut self, conv_id: &str) {
+        let connected = self.connected;
+        let Some(chat) = self.chats.get(conv_id) else { return };
+        if !connected {
+            chat.set_error(&self.main, crate::i18n::tr("Not connected to the phone: message not sent."));
+            return;
+        }
+        chat.set_error(&self.main, "");
+        let _ = self.cmd.send(Cmd::PickAndSend {
+            conv: Box::new(chat.conv.clone()),
+            parent: chat.parent(&self.main),
+        });
+    }
+
+    /// Ctrl+V : une image seule dans le presse-papiers est envoyée ; du texte (même
+    /// accompagné d'une image, copié d'une page web par exemple) se colle comme d'habitude.
+    fn paste_image(&mut self, conv_id: &str) -> bool {
+        if media::clipboard_has_text() || !media::clipboard_has_image() {
+            return false;
+        }
+        let Some((width, height, rgba)) = media::clipboard_image() else { return false };
+        let connected = self.connected;
+        let Some(chat) = self.chats.get(conv_id) else { return false };
+        if !connected {
+            chat.set_error(&self.main, crate::i18n::tr("Not connected to the phone: message not sent."));
+            return true;
+        }
+        chat.set_error(&self.main, "");
+        let _ = self.cmd.send(Cmd::SendImage {
+            conv: Box::new(chat.conv.clone()),
+            width,
+            height,
+            rgba,
+        });
+        true
+    }
+
+    /// Texte discret sous la conversation (envoi d'un fichier en cours) ; vide : effacé.
+    pub fn chat_info(&mut self, conv_id: &str, text: &str) {
+        if let Some(chat) = self.chats.get(conv_id) {
+            chat.set_info(&self.main, text);
+        }
+    }
+
+    pub fn chat_error(&mut self, conv_id: &str, text: &str) {
+        match self.chats.get(conv_id) {
+            Some(chat) => {
+                chat.set_info(&self.main, "");
+                chat.set_error(&self.main, text);
+            }
+            None => self.set_footer(text),
+        }
+    }
+
+    /// Vignette décodée par le côté réseau.
+    pub fn image_loaded(&mut self, conv_id: &str, msg_id: &str, t: media::Thumbnail) {
+        let Some(chat) = self.chats.get_mut(conv_id) else { return };
+        chat.images.insert(msg_id.to_string(), Thumb { src: t.pixels, w: t.width, h: t.height, shown: None });
+        // Le petit aperçu en clair ne sert plus.
+        if let Some(m) = chat.media.get_mut(msg_id) {
+            m.inline_preview = Vec::new();
+        }
+        let Some(i) = chat.keys.iter().position(|(_, id)| id == msg_id) else { return };
+        let Some(mut item) = chat.model.row_data(i) else { return };
+        decorate(chat, &mut item);
+        chat.model.set_row_data(i, item);
+        // La bulle a grandi : on reste en bas si c'est l'un des derniers messages.
+        if i + 3 >= chat.keys.len() {
+            scroll_later(chat, &self.main);
+        }
+    }
+
+    /// La vue a changé de largeur : les images plus larges qu'elle sont refaites à sa taille.
+    fn image_width(&mut self, conv_id: &str, max: f32) {
+        let Some(chat) = self.chats.get_mut(conv_id) else { return };
+        if max <= 0.0 || (max - chat.img_max).abs() < 1.0 {
+            return;
+        }
+        chat.img_max = max;
+        for i in 0..chat.model.row_count() {
+            let Some(mut item) = chat.model.row_data(i) else { continue };
+            if item.kind != "image" || !item.has_image {
+                continue;
+            }
+            let old = item.img_w;
+            decorate(chat, &mut item);
+            if (item.img_w - old).abs() >= 0.5 {
+                chat.model.set_row_data(i, item);
+            }
+        }
+    }
+
+    /// Vignette impossible à obtenir maintenant : redemandée à la prochaine mise à jour.
+    pub fn image_failed(&mut self, conv_id: &str, msg_id: &str) {
+        if let Some(chat) = self.chats.get_mut(conv_id) {
+            chat.requested.remove(msg_id);
+        }
+    }
+
+    // ------------------------------------------------------------ nouvelle conversation
+
+    fn open_new(&mut self) {
+        self.main.set_new_query("".into());
+        self.main.set_view("new".into());
+        if !self.contacts_done && !self.contacts_requested && self.connected {
+            self.contacts_requested = true;
+            self.contacts = Some(Vec::new());
+            let _ = self.cmd.send(Cmd::LoadContacts);
+        }
+        self.contacts_status();
+        self.filter_contacts("");
+    }
+
+    /// Une page de contacts de plus ; `done` : c'était la dernière.
+    pub fn add_contacts(&mut self, v: Vec<Contact>, done: bool) {
+        let list = self.contacts.get_or_insert_with(Vec::new);
+        list.extend(v);
+        list.sort_by_cached_key(|c| fold(&c.name));
+        list.dedup_by(|a, b| a.number == b.number && a.name == b.name);
+        if done {
+            self.contacts_done = true;
+            self.contacts_requested = false;
+        }
+        self.contacts_status();
+        let q = self.main.get_new_query().to_string();
+        self.filter_contacts(&q);
+    }
+
+    fn contacts_status(&self) {
+        let n = self.contacts.as_ref().map_or(0, Vec::len);
+        let text = if self.contacts_done || !self.contacts_requested {
+            String::new()
+        } else if n == 0 {
+            crate::i18n::tr("Loading contacts…").to_string()
+        } else {
+            crate::i18n::trf("Loading contacts… ({})", &[&n])
+        };
+        self.main.set_new_status(text.into());
+    }
+
+    pub fn contacts_failed(&mut self, error: &str) {
+        self.contacts_requested = false;
+        self.main
+            .set_new_status(crate::i18n::trf("{} You can still type a number.", &[&error]).into());
+    }
+
+    fn filter_contacts(&mut self, q: &str) {
+        let ql = fold(q.trim());
+        let digits: String = q.chars().filter(char::is_ascii_digit).collect();
+        let mut items = Vec::new();
+        if looks_like_number(q) {
+            items.push(ContactItem {
+                name: crate::i18n::trf("Write to {}", &[&q.trim()]).into(),
+                initials: "#".into(),
+                number: clean_number(q).into(),
+                label: "".into(),
+            });
+        }
+        for c in self.contacts.iter().flatten() {
+            if c.number.is_empty() {
+                continue;
+            }
+            let matches = ql.is_empty()
+                || fold(&c.name).contains(&ql)
+                || (digits.len() >= 2
+                    && c.number.chars().filter(char::is_ascii_digit).collect::<String>().contains(&digits));
+            if !matches {
+                continue;
+            }
+            let label = c.formatted_number.clone().unwrap_or_else(|| c.number.clone());
+            let name = if c.name.is_empty() { label.clone() } else { c.name.clone() };
+            items.push(ContactItem {
+                initials: initials(&name, false).into(),
+                name: name.into(),
+                number: c.number.as_str().into(),
+                label: label.into(),
+            });
+            if items.len() >= 1000 {
+                break;
+            }
+        }
+        self.contact_model.set_vec(items);
+    }
+
+    /// Entrée dans « Nom ou numéro » : la première ligne proposée.
+    fn start_first_contact(&mut self) {
+        if let Some(row) = self.contact_model.row_data(0) {
+            self.start_conversation(row.number.as_str());
+        }
+    }
+
+    fn start_conversation(&mut self, number: &str) {
+        if !self.connected {
+            self.main
+                .set_new_status(crate::i18n::tr("Not connected to the phone.").into());
+            return;
+        }
+        self.main.set_new_status(crate::i18n::tr("Opening the conversation…").into());
+        let _ = self.cmd.send(Cmd::NewConversation(number.to_string()));
+    }
+
+    /// Conversation trouvée ou créée par le téléphone.
+    pub fn conversation_opened(&mut self, conv: Conversation) {
+        self.main.set_new_status("".into());
+        self.contact_model.set_vec(Vec::new());
+        self.main.set_view("list".into());
+        let id = conv.id.clone();
+        if !conv.is_deleted() {
+            self.convs.retain(|x| x.id != conv.id);
+            self.convs.push(conv.clone());
+            self.refresh_list();
+        }
+        if self.chats.contains_key(&id) {
+            self.open_chat(&id);
+        } else {
+            self.open_conv(conv);
+        }
+    }
+
+    pub fn conversation_failed(&mut self, error: &str) {
+        self.main.set_new_status(error.into());
+    }
+
+    // ------------------------------------------------------------ alerte
+
+    fn notify(&mut self, m: &Message) {
+        if self.settings.sound {
+            win::play_message_sound();
+        }
+        if self.settings.taskbar_flash {
+            match self.chats.get(&m.conversation_id).map(|c| &c.view) {
+                Some(View::Window(w)) => win::flash(w.window()),
+                _ if self.main.window().is_visible() => win::flash(self.main.window()),
+                _ => {}
+            }
+        }
+        if !self.settings.popup_enabled {
+            return;
+        }
+        let conv = self.convs.iter().find(|c| c.id == m.conversation_id);
+        if self.settings.hide_notification_content {
+            self.show_alert(Some(m.conversation_id.clone()), "RCSTalk", crate::i18n::tr("New message"), false);
+            return;
+        }
+        let mut name = conv.map(|c| c.name.clone()).unwrap_or_else(|| crate::i18n::tr("New message").into());
+        if conv.is_some_and(|c| c.is_group) {
+            if let Some(p) = conv
+                .and_then(|c| c.participants.iter().find(|p| p.id == m.sender_id))
+            {
+                name = format!("{} ({name})", p.display_name());
+            }
+        }
+        let mut text = one_line(&m.text());
+        if text.is_empty() && m.media().next().is_some() {
+            text = crate::i18n::tr("[attachment]").into();
+        }
+        let can_reply = conv.is_some_and(|c| !c.read_only);
+        self.show_alert(Some(m.conversation_id.clone()), &name, &text, can_reply);
+    }
+
+    fn show_alert(&mut self, conv_id: Option<String>, name: &str, text: &str, can_reply: bool) {
+        if let Some(a) = &self.alert {
+            if a.window().is_visible() && self.alert_conv != conv_id && !a.get_draft().is_empty() {
+                return;
+            }
+        }
+        if self.alert.is_none() {
+            let Ok(a) = AlertWindow::new() else { return };
+            if let Some(dark) = self.theme_dark(false) {
+                a.invoke_set_dark(dark);
+            }
+            a.on_open(|| {
+                with(|s| s.alert_open());
+            });
+            a.on_dismiss(|| {
+                with(|s| s.hide_alert());
+            });
+            a.on_reply(|t| {
+                with(|s| s.alert_reply(t.trim()));
+            });
+            self.alert = Some(a);
+        }
+        let Some(a) = self.alert.as_ref().map(|a| a.clone_strong()) else { return };
+        if self.alert_conv != conv_id {
+            a.set_draft("".into());
+        }
+        a.set_name(name.into());
+        a.set_text(text.into());
+        a.set_can_reply(can_reply);
+        self.alert_conv = conv_id;
+        self.arm_alert_timer(Duration::from_secs(self.settings.popup_seconds.clamp(3, 60) as u64));
+
+        let previous = win::foreground();
+        let was_visible = a.window().is_visible();
+        let _ = a.show();
+        self.place_alert();
+        if !was_visible {
+            // Hors de la barre des tâches, et le focus revient où il était.
+            win::set_in_taskbar(a.window(), false);
+            win::set_foreground(previous);
+        }
+        // La hauteur n'est connue qu'après la mise en page.
+        slint::Timer::single_shot(Duration::from_millis(60), || {
+            with(|s| s.place_alert());
+        });
+    }
+
+    /// En bas à droite de la zone de travail.
+    fn place_alert(&mut self) {
+        let Some(a) = &self.alert else { return };
+        let w = a.window();
+        let size = w.size();
+        let margin = (12.0 * w.scale_factor()) as i32;
+        let (_, _, right, bottom) = win::work_area();
+        w.set_position(PhysicalPosition::new(
+            right - size.width as i32 - margin,
+            bottom - size.height as i32 - margin,
+        ));
+    }
+
+    fn hide_alert(&mut self) {
+        if let Some(a) = &self.alert {
+            let _ = a.hide();
+        }
+        self.alert_timer.stop();
+    }
+
+    /// L'alerte se ferme au bout de `delay`, sauf si la souris est dessus, une réponse
+    /// est en cours ou elle a le focus : nouvel essai 2 s plus tard.
+    fn arm_alert_timer(&mut self, delay: Duration) {
+        self.alert_timer.start(slint::TimerMode::SingleShot, delay, || {
+            with(|s| {
+                let keep = s.alert.as_ref().is_some_and(|a| a.get_busy() || win::is_foreground(a.window()));
+                if keep {
+                    s.arm_alert_timer(Duration::from_secs(2));
+                } else {
+                    s.hide_alert();
+                }
+            });
+        });
+    }
+
+    fn alert_open(&mut self) {
+        let conv = self.alert_conv.clone();
+        self.hide_alert();
+        match conv {
+            Some(id) if self.chats.contains_key(&id) || self.convs.iter().any(|c| c.id == id) => {
+                self.open_chat(&id)
+            }
+            _ => self.show_main(),
+        }
+    }
+
+    fn alert_reply(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        let Some(id) = self.alert_conv.clone() else { return };
+        let Some(conv) = self.convs.iter().find(|c| c.id == id).cloned() else { return };
+        if !self.connected {
+            if let Some(a) = &self.alert {
+                a.set_text(crate::i18n::tr("Not connected to the phone: message not sent.").into());
+            }
+            return;
+        }
+        let _ = self.cmd.send(Cmd::Send {
+            conv,
+            text: text.to_string(),
+        });
+        if let Some(a) = &self.alert {
+            a.set_draft("".into());
+        }
+        self.hide_alert();
+    }
+
+    // ------------------------------------------------------------ icône, minuterie
+
+    /// Clic gauche sur l'icône : montre ou cache la fenêtre principale. Le clic donne le
+    /// premier plan à la barre des tâches : « au premier plan » veut donc dire « l'était
+    /// encore il y a moins de 700 ms ».
+    fn tray_clicked(&mut self) {
+        let w = self.main.window();
+        let recent = self.main_fg_at.is_some_and(|t| t.elapsed() < Duration::from_millis(700));
+        if w.is_visible() && !w.is_minimized() && (recent || win::is_foreground(w)) {
+            self.save_main_geometry();
+            let _ = self.main.hide();
+        } else {
+            self.show_main();
+        }
+    }
+
+    fn menu_chosen(&mut self, id: &str) {
+        match id {
+            tray::MENU_OPEN => self.show_main(),
+            tray::MENU_SETTINGS => self.open_settings(),
+            tray::MENU_READ_ALL => self.mark_all_read(),
+            tray::MENU_QUIT => self.quit(),
+            _ => {
+                if let Some(conv) = id.strip_prefix(tray::MENU_CONV) {
+                    let conv = conv.to_string();
+                    self.open_chat(&conv);
+                }
+            }
+        }
+    }
+
+    /// Une autre fenêtre (de RCSTalk ou non) passe au premier plan.
+    fn foreground_changed(&mut self, hwnd: isize) {
+        let main = win::hwnd(self.main.window()).map_or(0, |h| h as isize);
+        if main != 0 && self.last_foreground == main && hwnd != main {
+            self.main_fg_at = Some(Instant::now());
+        }
+        self.last_foreground = hwnd;
+        self.mark_read_looked_at();
+    }
+
+    fn update_tray(&mut self) {
+        self.refresh_tray(false);
+    }
+
+    /// `force` : menu reconstruit même sans changement (langue).
+    fn refresh_tray(&mut self, force: bool) {
+        let Some(tray) = &mut self.tray else { return };
+        let unread = self.convs.iter().filter(|c| c.unread).count();
+        tray.set_look(
+            self.settings.monochrome_icon,
+            self.settings.unread_dot && unread > 0,
+            unread,
+        );
+        // « Cacher expéditeur et contenu » : pas de noms dans le menu non plus.
+        let recent = if self.settings.hide_notification_content { 0 } else { TRAY_RECENT };
+        let entries = self
+            .convs
+            .iter()
+            .take(recent)
+            .map(|c| {
+                let name = one_line(&c.name);
+                let label = if c.unread { crate::i18n::trf("{} (unread)", &[&name]) } else { name };
+                (c.id.clone(), label)
+            })
+            .collect();
+        tray.set_menu(entries, force);
+    }
+
+    /// Thème choisi, appliqué à une fenêtre (0 : celui de Windows, laissé tel quel à
+    /// la création ; `now` : appliqué même à 0, après un changement de réglage).
+    fn theme_dark(&self, now: bool) -> Option<bool> {
+        match self.settings.theme {
+            1 => Some(false),
+            2 => Some(true),
+            _ if now => Some(win::system_dark()),
+            _ => None,
+        }
+    }
+
+    fn apply_theme(&self, now: bool) {
+        let Some(dark) = self.theme_dark(now) else { return };
+        self.main.invoke_set_dark(dark);
+        for chat in self.chats.values() {
+            if let View::Window(w) = &chat.view {
+                w.invoke_set_dark(dark);
+            }
+        }
+        if let Some(w) = &self.settings_win {
+            w.invoke_set_dark(dark);
+        }
+        if let Some(a) = &self.alert {
+            a.invoke_set_dark(dark);
+        }
+    }
+
+    // ------------------------------------------------------------ paramètres
+
+    /// Dans la fenêtre principale, ou dans une fenêtre à part si les conversations
+    /// s'ouvrent chacune dans la leur.
+    fn open_settings(&mut self) {
+        let paired = self.main.get_state() == "ready";
+        if self.settings.conversations_in_windows {
+            if self.settings_win.is_none() {
+                let Ok(w) = SettingsWindow::new() else { return };
+                if let Some(dark) = self.theme_dark(false) {
+                    w.invoke_set_dark(dark);
+                }
+                let p = w.global::<Prefs>();
+                p.on_changed(|| {
+                    with(|s| s.settings_changed(true));
+                });
+                p.on_unpair(|| {
+                    with(|s| s.unpair());
+                });
+                self.settings_win = Some(w);
+            }
+            let Some(w) = &self.settings_win else { return };
+            fill_prefs(&w.global::<Prefs>(), &self.settings, paired);
+            let _ = w.show();
+            win::bring_to_front(w.window());
+        } else {
+            fill_prefs(&self.main.global::<Prefs>(), &self.settings, paired);
+            self.main.set_view("settings".into());
+            self.show_main();
+        }
+    }
+
+    /// Un réglage a changé, dans la fenêtre à part (`in_window`) ou dans la principale.
+    fn settings_changed(&mut self, in_window: bool) {
+        let (old_lang, old_theme) = (self.settings.language.clone(), self.settings.theme);
+        match (&self.settings_win, in_window) {
+            (Some(w), true) => read_prefs(&w.global::<Prefs>(), &mut self.settings),
+            _ => read_prefs(&self.main.global::<Prefs>(), &mut self.settings),
+        }
+        let st = &self.settings;
+        if st.start_with_windows != win::starts_with_windows() {
+            win::set_start_with_windows(st.start_with_windows);
+        }
+        if st.tray_enabled && self.tray.is_none() {
+            self.tray = Tray::new(st.monochrome_icon, false);
+        } else if !st.tray_enabled {
+            self.tray = None;
+        }
+        self.settings.save();
+        // L'autre affichage des réglages reste à jour.
+        let paired = self.main.get_state() == "ready";
+        if in_window {
+            fill_prefs(&self.main.global::<Prefs>(), &self.settings, paired);
+        } else if let Some(w) = &self.settings_win {
+            fill_prefs(&w.global::<Prefs>(), &self.settings, paired);
+        }
+        let lang_changed = self.settings.language != old_lang;
+        if lang_changed {
+            crate::i18n::set(&self.settings.language);
+            self.refresh_list();
+            for chat in self.chats.values() {
+                label_rows(chat, 0..chat.keys.len());
+            }
+        }
+        // Plus d'icône ni de fenêtre : l'application serait injoignable.
+        if self.tray.is_none() && !self.main.window().is_visible() {
+            self.show_main();
+        }
+        if self.settings.theme != old_theme {
+            self.apply_theme(true);
+        }
+        self.refresh_tray(lang_changed);
+        if self.main.window().is_visible() {
+            let hide = self.settings.tray_enabled && self.settings.hide_from_taskbar && self.tray.is_some();
+            win::set_in_taskbar(self.main.window(), !hide);
+        }
+    }
+
+    fn set_paired(&self, paired: bool) {
+        self.main.global::<Prefs>().set_paired(paired);
+        if let Some(w) = &self.settings_win {
+            w.global::<Prefs>().set_paired(paired);
+        }
+    }
+
+    fn unpair(&mut self) {
+        if let Some(w) = &self.settings_win {
+            let _ = w.hide();
+        }
+        self.main.set_view("list".into());
+        let _ = self.cmd.send(Cmd::Unpair);
+    }
+}
+
+fn fill_prefs(p: &Prefs, st: &Settings, paired: bool) {
+    p.set_version(concat!("v", env!("CARGO_PKG_VERSION")).into());
+    p.set_conversations_in_windows(st.conversations_in_windows);
+    p.set_start_with_windows(win::starts_with_windows());
+    p.set_start_in_tray(st.start_in_tray);
+    p.set_tray_enabled(st.tray_enabled);
+    p.set_monochrome_icon(st.monochrome_icon);
+    p.set_unread_dot(st.unread_dot);
+    p.set_hide_from_taskbar(st.hide_from_taskbar);
+    p.set_popup_enabled(st.popup_enabled);
+    p.set_popup_seconds(st.popup_seconds as i32);
+    p.set_hide_notification_content(st.hide_notification_content);
+    p.set_sound(st.sound);
+    p.set_taskbar_flash(st.taskbar_flash);
+    p.set_paired(paired);
+    p.set_confirm_unpair(false);
+    p.set_language(crate::i18n::index(&st.language) as i32);
+    p.set_theme(st.theme);
+}
+
+fn read_prefs(p: &Prefs, st: &mut Settings) {
+    st.conversations_in_windows = p.get_conversations_in_windows();
+    st.start_with_windows = p.get_start_with_windows();
+    st.start_in_tray = p.get_start_in_tray();
+    st.tray_enabled = p.get_tray_enabled();
+    st.monochrome_icon = p.get_monochrome_icon();
+    st.unread_dot = p.get_unread_dot();
+    st.hide_from_taskbar = p.get_hide_from_taskbar();
+    st.popup_enabled = p.get_popup_enabled();
+    st.popup_seconds = p.get_popup_seconds().clamp(3, 60) as u32;
+    st.hide_notification_content = p.get_hide_notification_content();
+    st.sound = p.get_sound();
+    st.taskbar_flash = p.get_taskbar_flash();
+    let i = (p.get_language().max(0) as usize).min(crate::i18n::LANGUAGES.len() - 1);
+    st.language = crate::i18n::LANGUAGES[i].to_string();
+    st.theme = p.get_theme().clamp(0, 2);
+}
+
+/// Ajoute ou met à jour un message ; vrai s'il a été ajouté en bas.
+fn upsert_in_chat(chat: &mut Chat, m: &Message, cmd: &UnboundedSender<Cmd>, scale: f32) -> bool {
+    let item = prepare_item(chat, m, cmd, scale);
+    let ts = m.timestamp.as_micros();
+    if let Some(i) = chat.keys.iter().position(|(_, id)| *id == m.id) {
+        if chat.keys[i].0 == ts {
+            chat.model.set_row_data(i, item);
+            label_rows(chat, i.saturating_sub(1)..i + 2);
+            return false;
+        }
+        // L'horodatage a changé (envoi confirmé) : le message change de place.
+        chat.keys.remove(i);
+        chat.model.remove(i);
+        label_rows(chat, i.saturating_sub(1)..i + 1);
+    }
+    let pos = chat.keys.partition_point(|(t, _)| *t <= ts);
+    chat.keys.insert(pos, (ts, m.id.clone()));
+    chat.model.insert(pos, item);
+    label_rows(chat, pos.saturating_sub(1)..pos + 2);
+    pos + 1 == chat.keys.len()
+}
+
+/// Ligne d'un message, pièce jointe mémorisée et vignette demandée.
+fn prepare_item(chat: &mut Chat, m: &Message, cmd: &UnboundedSender<Cmd>, scale: f32) -> MsgItem {
+    match m.media().next() {
+        Some((_, media)) => {
+            chat.media.insert(m.id.clone(), media.clone());
+            request_image(chat, &m.id, cmd, scale);
+        }
+        None => {
+            chat.media.remove(&m.id);
+        }
+    }
+    let mut item = msg_item(m, &chat.conv);
+    decorate(chat, &mut item);
+    item
+}
+
+/// Page de messages (ouverture, « Charger plus », reconnexion) : fusionnée avec les lignes
+/// déjà affichées, triée, datée en une passe, puis donnée au modèle d'un coup.
+fn upsert_batch(chat: &mut Chat, msgs: &[Message], cmd: &UnboundedSender<Cmd>, scale: f32) {
+    if msgs.is_empty() {
+        return;
+    }
+    let mut rows: Vec<(i64, String, MsgItem)> = chat
+        .keys
+        .iter()
+        .cloned()
+        .zip(chat.model.iter())
+        .map(|((t, id), item)| (t, id, item))
+        .collect();
+    let mut index: HashMap<String, usize> = rows.iter().enumerate().map(|(i, r)| (r.1.clone(), i)).collect();
+    for m in msgs {
+        let item = prepare_item(chat, m, cmd, scale);
+        let ts = m.timestamp.as_micros();
+        match index.get(&m.id) {
+            Some(&i) => rows[i] = (ts, m.id.clone(), item),
+            None => {
+                index.insert(m.id.clone(), rows.len());
+                rows.push((ts, m.id.clone(), item));
+            }
+        }
+    }
+    // Tri stable : à horodatage égal, l'ordre d'arrivée est gardé.
+    rows.sort_by_key(|r| r.0);
+    chat.keys = rows.iter().map(|r| (r.0, r.1.clone())).collect();
+    let mut items: Vec<MsgItem> = rows.into_iter().map(|r| r.2).collect();
+    let today = Local::now().date_naive();
+    for i in 0..items.len() {
+        let prev = i.checked_sub(1).map(|p| chat.keys[p].0);
+        let next = items.get(i + 1).map(|nx| (chat.keys[i + 1].0, nx));
+        let (day, time) = labels(chat.keys[i].0, &items[i], prev, next, today);
+        items[i].day = day.into();
+        items[i].time = time.into();
+    }
+    chat.model.set_vec(items);
+}
+
+/// Demande la vignette d'une image reçue, une fois par état du média.
+fn request_image(chat: &mut Chat, msg_id: &str, cmd: &UnboundedSender<Cmd>, scale: f32) {
+    let Some(m) = chat.media.get(msg_id) else { return };
+    if !m.mime_type().starts_with("image/") || m.availability() == MediaAvailability::Pending {
+        return;
+    }
+    let key = format!("{}|{}|{}", m.media_id, m.preview_id, m.inline_preview.len());
+    if chat.requested.get(msg_id) == Some(&key) {
+        return;
+    }
+    chat.requested.insert(msg_id.to_string(), key);
+    let _ = cmd.send(Cmd::FetchImage {
+        conv_id: chat.conv.id.clone(),
+        msg_id: msg_id.to_string(),
+        media: Box::new(m.clone()),
+        scale,
+    });
+}
+
+/// Champs de la pièce jointe d'une ligne, d'après la mémoire de la conversation.
+fn decorate(chat: &mut Chat, item: &mut MsgItem) {
+    let Some(m) = chat.media.get(item.id.as_str()) else {
+        item.kind = "".into();
+        return;
+    };
+    let mime = m.mime_type();
+    let pending = m.availability() == MediaAvailability::Pending;
+    item.can_open = !pending && media::can_open(mime);
+    if mime.starts_with("image/") {
+        item.kind = "image".into();
+        let max = chat.img_max;
+        let (w, h) = match chat.images.get_mut(item.id.as_str()) {
+            Some(t) => {
+                let (img, w, h) = t.fit(max);
+                item.image = img;
+                item.has_image = true;
+                (w, h)
+            }
+            None => {
+                item.has_image = false;
+                let d = m.dimensions.as_ref();
+                media::display_size(d.map_or(0.0, |d| d.width as f32), d.map_or(0.0, |d| d.height as f32))
+            }
+        };
+        item.img_w = w;
+        item.img_h = h;
+        item.file = if pending { crate::i18n::tr("Receiving…") } else { crate::i18n::tr("Image") }.into();
+    } else {
+        item.kind = "file".into();
+        item.file = media::file_label(m, pending).into();
+    }
+}
+
+/// Lien cliqué dans une bulle : seulement les adresses web, ouvertes hors du fil de
+/// l'interface (le navigateur peut mettre du temps à répondre).
+fn media_open_link(link: &str) {
+    if let Some(url) = media::web_url(link) {
+        with(|s| {
+            let _ = s.cmd.send(Cmd::OpenUrl(url));
+        });
+    }
+}
+
+/// Deux messages plus proches que ce délai, du même côté, forment une suite : l'heure
+/// ne s'affiche que sous le dernier.
+const TIME_RUN_MICROS: i64 = 5 * 60 * 1_000_000;
+
+/// Recalcule l'heure et la date des lignes données (elles dépendent des voisines).
+fn label_rows(chat: &Chat, rows: std::ops::Range<usize>) {
+    let n = chat.keys.len();
+    let today = Local::now().date_naive();
+    for i in rows.start..rows.end.min(n) {
+        let Some(mut item) = chat.model.row_data(i) else { continue };
+        let prev = i.checked_sub(1).map(|p| chat.keys[p].0);
+        let next = chat.model.row_data(i + 1).map(|nx| (chat.keys[i + 1].0, nx));
+        let (day, time) = labels(chat.keys[i].0, &item, prev, next.as_ref().map(|(t, nx)| (*t, nx)), today);
+        if item.day != day.as_str() || item.time != time.as_str() {
+            item.day = day.into();
+            item.time = time.into();
+            chat.model.set_row_data(i, item);
+        }
+    }
+}
+
+/// Date (au-dessus du premier message du jour) et heure (sous le dernier d'une suite)
+/// d'un message, d'après l'horodatage du précédent et le suivant.
+fn labels(
+    ts: i64,
+    item: &MsgItem,
+    prev: Option<i64>,
+    next: Option<(i64, &MsgItem)>,
+    today: chrono::NaiveDate,
+) -> (String, String) {
+    let day_of = |t: i64| local_time(t).map(|d| d.date_naive());
+    let day = if prev.is_none_or(|p| day_of(p) != day_of(ts)) {
+        local_time(ts).map(|d| day_label(d.date_naive(), today)).unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let run_ends = match next {
+        None => true,
+        Some((nts, nx)) => {
+            nx.ours != item.ours
+                || nx.notice
+                || nts - ts > TIME_RUN_MICROS
+                || day_of(nts) != day_of(ts)
+                // Groupes : le nom de l'auteur change.
+                || nx.meta != item.meta
+        }
+    };
+    let time = if item.notice || !run_ends {
+        String::new()
+    } else {
+        local_time(ts).map(|d| d.format("%H:%M").to_string()).unwrap_or_default()
+    };
+    (day, time)
+}
+
+fn local_time(micros: i64) -> Option<chrono::DateTime<Local>> {
+    if micros <= 0 {
+        return None;
+    }
+    Local.timestamp_micros(micros).single()
+}
+
+/// « Aujourd'hui », « Hier », « Lundi 14 décembre », « Lundi 14 décembre 2025 ».
+fn day_label(d: chrono::NaiveDate, today: chrono::NaiveDate) -> String {
+    use chrono::Datelike;
+    use crate::i18n::tr;
+    if d == today {
+        return tr("Today").into();
+    }
+    if Some(d) == today.pred_opt() {
+        return tr("Yesterday").into();
+    }
+    const WEEKDAYS: [&str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+    const MONTHS: [&str; 12] = [
+        "January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
+        "November", "December",
+    ];
+    let template = if d.year() == today.year() {
+        tr("{weekday}, {month} {day}")
+    } else {
+        tr("{weekday}, {month} {day}, {year}")
+    };
+    let s = template
+        .replace("{weekday}", tr(WEEKDAYS[d.weekday().num_days_from_monday() as usize]))
+        .replace("{month}", tr(MONTHS[d.month0() as usize]))
+        .replace("{day}", &d.day().to_string())
+        .replace("{year}", &d.year().to_string());
+    let mut c = s.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().chain(c).collect(),
+        None => s,
+    }
+}
+
+/// Fait défiler la conversation jusqu'en bas, une fois la mise en page refaite.
+fn scroll_later(chat: &Chat, main: &MainWindow) {
+    match &chat.view {
+        View::Window(w) => {
+            let weak = w.as_weak();
+            slint::Timer::single_shot(Duration::from_millis(40), move || {
+                if let Some(w) = weak.upgrade() {
+                    w.set_scroll_tick(w.get_scroll_tick().wrapping_add(1));
+                }
+            });
+        }
+        View::Main => {
+            let weak = main.as_weak();
+            slint::Timer::single_shot(Duration::from_millis(40), move || {
+                if let Some(m) = weak.upgrade() {
+                    m.set_chat_scroll_tick(m.get_chat_scroll_tick().wrapping_add(1));
+                }
+            });
+        }
+    }
+}
+
+/// Minuscules sans accents, pour chercher « lena » dans « Léna ».
+fn fold(s: &str) -> String {
+    s.to_lowercase()
+        .chars()
+        .map(|c| match c {
+            'à' | 'â' | 'ä' | 'á' | 'ã' | 'å' => 'a',
+            'é' | 'è' | 'ê' | 'ë' => 'e',
+            'î' | 'ï' | 'í' | 'ì' => 'i',
+            'ô' | 'ö' | 'ó' | 'ò' | 'õ' => 'o',
+            'ù' | 'û' | 'ü' | 'ú' => 'u',
+            'ç' => 'c',
+            'ÿ' => 'y',
+            'ñ' => 'n',
+            c => c,
+        })
+        .collect()
+}
+
+fn looks_like_number(q: &str) -> bool {
+    let q = q.trim();
+    let digits = q.chars().filter(char::is_ascii_digit).count();
+    digits >= 3 && q.chars().all(|c| c.is_ascii_digit() || " +.-()/".contains(c))
+}
+
+/// Chiffres seulement, avec le « + » de tête s'il y en a un.
+fn clean_number(q: &str) -> String {
+    let q = q.trim();
+    let digits: String = q.chars().filter(char::is_ascii_digit).collect();
+    if q.starts_with('+') { format!("+{digits}") } else { digits }
+}
+
+fn typing_label(c: &Conversation) -> String {
+    if c.is_group {
+        crate::i18n::tr("Someone is typing…").into()
+    } else {
+        crate::i18n::trf("{} is typing…", &[&c.name])
+    }
+}
+
+fn msg_item(m: &Message, conv: &Conversation) -> MsgItem {
+    let notice = m.is_system_notice();
+    let text = if notice && !m.status_text.is_empty() {
+        m.status_text.clone()
+    } else {
+        m.text()
+    };
+    let text = clean_text(&text);
+    let ours = m.is_ours();
+    let meta = if ours {
+        if m.is_failed() {
+            crate::i18n::tr("Sending failed").to_string()
+        } else if m.is_pending() {
+            crate::i18n::tr("Sending…").to_string()
+        } else {
+            String::new()
+        }
+    } else if conv.is_group && !notice {
+        conv.participants
+            .iter()
+            .find(|p| p.id == m.sender_id)
+            .map(|p| p.display_name().to_string())
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+    MsgItem {
+        id: m.id.as_str().into(),
+        body: media::styled_body(&text),
+        text: text.into(),
+        // Remplis par decorate, d'après la mémoire des pièces jointes.
+        kind: Default::default(),
+        has_image: false,
+        image: Default::default(),
+        img_w: 0.0,
+        img_h: 0.0,
+        file: Default::default(),
+        can_open: false,
+        ours,
+        notice,
+        meta: meta.into(),
+        // Remplis par label_rows, d'après les messages voisins.
+        time: Default::default(),
+        day: Default::default(),
+    }
+}
+
+/// Texte d'une bulle : fins de ligne Windows ou anciennes (\r) ramenées à \n, blancs et
+/// lignes vides retirés au début et à la fin (les SMS envoyés par une passerelle en
+/// ajoutent souvent, d'où un grand vide sous le texte).
+fn clean_text(s: &str) -> String {
+    s.replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .lines()
+        .map(str::trim_end)
+        .collect::<Vec<_>>()
+        .join("\n")
+        // Blancs, y compris insécables et caractères de largeur nulle.
+        .trim_matches(|c: char| c.is_whitespace() || matches!(c, '\u{200b}' | '\u{200c}' | '\u{200d}' | '\u{2060}' | '\u{feff}'))
+        .to_string()
+}
+
+fn initials(name: &str, group: bool) -> String {
+    if group {
+        return "G".into();
+    }
+    let first = name.chars().next();
+    if first.is_none_or(|c| c.is_ascii_digit() || c == '+') {
+        return "#".into();
+    }
+    name.split_whitespace()
+        .filter_map(|w| w.chars().next())
+        .take(2)
+        .flat_map(char::to_uppercase)
+        .collect()
+}
+
+fn one_line(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// « 14:05 » pour aujourd'hui, « 12/03 » sinon.
+fn short_time(t: Timestamp, today: chrono::NaiveDate) -> String {
+    if t.is_zero() {
+        return String::new();
+    }
+    let Some(dt) = Local.timestamp_millis_opt(t.as_millis()).single() else {
+        return String::new();
+    };
+    let d = dt.date_naive();
+    if d == today {
+        return dt.format("%H:%M").to_string();
+    }
+    short_date(d, today)
+}
+
+/// Date courte de la liste, à la manière de la langue : « Dec 17 » en anglais, « 17/12 »
+/// en français et en espagnol ; avec l'année si ce n'est pas l'année en cours.
+fn short_date(d: chrono::NaiveDate, today: chrono::NaiveDate) -> String {
+    use chrono::Datelike;
+    use crate::i18n::tr;
+    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let template = if d.year() == today.year() {
+        tr("{mon} {day}")
+    } else {
+        tr("{mon} {day}, {year}")
+    };
+    template
+        .replace("{mon}", MONTHS[d.month0() as usize])
+        .replace("{day}", &d.day().to_string())
+        .replace("{dd}", &format!("{:02}", d.day()))
+        .replace("{mm}", &format!("{:02}", d.month()))
+        .replace("{year}", &d.year().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dates_courtes() {
+        let d = |y, m, j| chrono::NaiveDate::from_ymd_opt(y, m, j).unwrap();
+        crate::i18n::set_rust("en");
+        assert_eq!(short_date(d(2026, 12, 17), d(2026, 12, 18)), "Dec 17");
+        assert_eq!(short_date(d(2025, 3, 5), d(2026, 12, 18)), "Mar 5, 2025");
+        crate::i18n::set_rust("fr");
+        assert_eq!(short_date(d(2026, 3, 5), d(2026, 12, 18)), "05/03");
+        assert_eq!(short_date(d(2025, 3, 5), d(2026, 12, 18)), "05/03/2025");
+        crate::i18n::set_rust("en");
+    }
+
+    #[test]
+    fn numeros() {
+        assert!(looks_like_number("06 12 34 56 78"));
+        assert!(looks_like_number("+33 6 12"));
+        assert!(!looks_like_number("Marie"));
+        assert!(!looks_like_number("12"));
+        assert_eq!(clean_number(" +33 6.12-34 "), "+3361234");
+        assert_eq!(clean_number("06 12"), "0612");
+        assert_eq!(fold("Léna Çà"), "lena ca");
+    }
+
+    #[test]
+    fn texte_nettoye() {
+        assert_eq!(clean_text("Code 1234\r\n\r\n\r\n"), "Code 1234");
+        assert_eq!(clean_text("\n\u{200b}\nA  \r\nB\n\u{a0}\n"), "A\nB");
+        assert_eq!(clean_text("a\n\nb"), "a\n\nb");
+    }
+
+    #[test]
+    fn dates() {
+        let d = |y, m, j| chrono::NaiveDate::from_ymd_opt(y, m, j).unwrap();
+        let today = d(2026, 12, 18);
+        assert_eq!(day_label(today, today), "Today");
+        assert_eq!(day_label(d(2026, 12, 17), today), "Yesterday");
+        assert_eq!(day_label(d(2026, 12, 14), today), "Monday, December 14");
+        assert_eq!(day_label(d(2025, 3, 1), today), "Saturday, March 1, 2025");
+    }
+}

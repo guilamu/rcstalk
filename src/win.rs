@@ -1,0 +1,304 @@
+//! Appels directs à Windows que Slint ne propose pas : barre des tâches, clignotement,
+//! premier plan, zone de travail, son, lancement au démarrage.
+
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use windows_sys::Win32::Foundation::{HWND, RECT};
+use windows_sys::Win32::Media::Audio::{PlaySoundW, SND_ALIAS, SND_ASYNC, SND_NODEFAULT};
+use windows_sys::Win32::System::Registry::{
+    HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    FLASHW_TIMERNOFG, FLASHW_TRAY, FLASHWINFO, FlashWindowEx, GWL_EXSTYLE, GetForegroundWindow,
+    GetWindowLongPtrW, SPI_GETWORKAREA, SW_HIDE, SW_SHOWNOACTIVATE, SetForegroundWindow,
+    SetWindowLongPtrW, ShowWindow, SystemParametersInfoW, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
+};
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// Poignée Windows d'une fenêtre Slint (une fois affichée).
+pub fn hwnd(w: &slint::Window) -> Option<HWND> {
+    let h = w.window_handle();
+    match h.window_handle().ok()?.as_raw() {
+        RawWindowHandle::Win32(h) => Some(h.hwnd.get() as HWND),
+        _ => None,
+    }
+}
+
+/// La fenêtre a le focus clavier (elle est au premier plan).
+pub fn is_foreground(w: &slint::Window) -> bool {
+    w.is_visible() && hwnd(w).is_some_and(|h| unsafe { GetForegroundWindow() } == h)
+}
+
+pub fn foreground() -> HWND {
+    unsafe { GetForegroundWindow() }
+}
+
+pub fn set_foreground(h: HWND) {
+    if !h.is_null() {
+        unsafe { SetForegroundWindow(h) };
+    }
+}
+
+pub fn bring_to_front(w: &slint::Window) {
+    if let Some(h) = hwnd(w) {
+        set_foreground(h);
+    }
+}
+
+/// Retire la fenêtre de la barre des tâches (ou l'y remet). La fenêtre est cachée puis
+/// réaffichée sans prendre le focus : Windows ne relit ce style qu'à l'affichage.
+pub fn set_in_taskbar(w: &slint::Window, in_taskbar: bool) {
+    let Some(h) = hwnd(w) else { return };
+    unsafe {
+        let ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
+        let new = if in_taskbar {
+            (ex & !(WS_EX_TOOLWINDOW as isize)) | WS_EX_APPWINDOW as isize
+        } else {
+            (ex & !(WS_EX_APPWINDOW as isize)) | WS_EX_TOOLWINDOW as isize
+        };
+        if new == ex {
+            return;
+        }
+        let visible = w.is_visible();
+        if visible {
+            ShowWindow(h, SW_HIDE);
+        }
+        SetWindowLongPtrW(h, GWL_EXSTYLE, new);
+        if visible {
+            ShowWindow(h, SW_SHOWNOACTIVATE);
+        }
+    }
+}
+
+/// Fait clignoter le bouton de la fenêtre dans la barre des tâches jusqu'à ce qu'on y revienne.
+pub fn flash(w: &slint::Window) {
+    let Some(h) = hwnd(w) else { return };
+    let info = FLASHWINFO {
+        cbSize: std::mem::size_of::<FLASHWINFO>() as u32,
+        hwnd: h,
+        dwFlags: FLASHW_TRAY | FLASHW_TIMERNOFG,
+        uCount: 0,
+        dwTimeout: 0,
+    };
+    unsafe { FlashWindowEx(&info) };
+}
+
+/// Zone de travail de l'écran principal (sans la barre des tâches), en pixels physiques.
+pub fn work_area() -> (i32, i32, i32, i32) {
+    let mut r = RECT { left: 0, top: 0, right: 1280, bottom: 720 };
+    unsafe { SystemParametersInfoW(SPI_GETWORKAREA, 0, (&mut r as *mut RECT).cast(), 0) };
+    (r.left, r.top, r.right, r.bottom)
+}
+
+/// Rectangle de l'ensemble des écrans (gauche, haut, droite, bas).
+pub fn virtual_screen() -> (i32, i32, i32, i32) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+    };
+    unsafe {
+        let l = GetSystemMetrics(SM_XVIRTUALSCREEN);
+        let t = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        (l, t, l + GetSystemMetrics(SM_CXVIRTUALSCREEN), t + GetSystemMetrics(SM_CYVIRTUALSCREEN))
+    }
+}
+
+/// Son de Windows « Nouveau message instantané ».
+pub fn play_message_sound() {
+    let alias = wide("Notification.IM");
+    unsafe { PlaySoundW(alias.as_ptr(), std::ptr::null_mut(), SND_ALIAS | SND_ASYNC | SND_NODEFAULT) };
+}
+
+const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+const RUN_VALUE: &str = "RCSTalk";
+/// Argument ajouté au lancement par Windows.
+pub const STARTUP_ARG: &str = "--demarrage";
+
+/// Lance RCSTalk à l'ouverture de la session Windows (ou plus).
+pub fn set_start_with_windows(on: bool) {
+    let key = wide(RUN_KEY);
+    let name = wide(RUN_VALUE);
+    unsafe {
+        if on {
+            let Ok(exe) = std::env::current_exe() else { return };
+            let cmd = wide(&format!("\"{}\" {STARTUP_ARG}", exe.display()));
+            RegSetKeyValueW(
+                HKEY_CURRENT_USER,
+                key.as_ptr(),
+                name.as_ptr(),
+                REG_SZ,
+                cmd.as_ptr().cast(),
+                (cmd.len() * 2) as u32,
+            );
+        } else {
+            RegDeleteKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr());
+        }
+    }
+}
+
+/// Windows est réglé en mode sombre pour les applications.
+pub fn system_dark() -> bool {
+    personalize_dword("AppsUseLightTheme") == Some(0)
+}
+
+/// La barre des tâches est claire (l'icône monochrome doit alors être foncée).
+pub fn taskbar_light() -> bool {
+    personalize_dword("SystemUsesLightTheme") == Some(1)
+}
+
+fn personalize_dword(value_name: &str) -> Option<u32> {
+    let key = wide(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
+    let name = wide(value_name);
+    let mut value = 1u32;
+    let mut size = 4u32;
+    let ok = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            key.as_ptr(),
+            name.as_ptr(),
+            RRF_RT_REG_DWORD,
+            std::ptr::null_mut(),
+            (&mut value as *mut u32).cast(),
+            &mut size,
+        ) == 0
+    };
+    ok.then_some(value)
+}
+
+static SHOW_EVENT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Vrai pour la première instance. Une seconde demande à la première de se montrer
+/// (événement nommé) et rend faux.
+pub fn claim_single_instance() -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError};
+    use windows_sys::Win32::System::Threading::{
+        CreateEventW, CreateMutexW, EVENT_MODIFY_STATE, OpenEventW, SetEvent,
+    };
+    let mutex = wide("Local\\RCSTalk-instance");
+    let event = wide("Local\\RCSTalk-montrer");
+    unsafe {
+        // Le mutex reste ouvert jusqu'à la fin du processus.
+        let _m = CreateMutexW(std::ptr::null(), 0, mutex.as_ptr());
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            let e = OpenEventW(EVENT_MODIFY_STATE, 0, event.as_ptr());
+            if !e.is_null() {
+                SetEvent(e);
+                CloseHandle(e);
+            }
+            return false;
+        }
+        let e = CreateEventW(std::ptr::null(), 0, 0, event.as_ptr());
+        SHOW_EVENT.store(e as usize, std::sync::atomic::Ordering::Relaxed);
+    }
+    true
+}
+
+static SHOW_HANDLER: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>> = std::sync::OnceLock::new();
+
+/// Appelle `f` (depuis un fil du système) chaque fois qu'un second lancement demande
+/// d'afficher la fenêtre. Attente gérée par Windows : aucun relevé périodique.
+pub fn on_show_requested(f: impl Fn() + Send + Sync + 'static) {
+    use windows_sys::Win32::System::Threading::{INFINITE, RegisterWaitForSingleObject, WT_EXECUTEDEFAULT};
+    unsafe extern "system" fn fired(_: *mut std::ffi::c_void, _: u8) {
+        if let Some(f) = SHOW_HANDLER.get() {
+            f();
+        }
+    }
+    let e = SHOW_EVENT.load(std::sync::atomic::Ordering::Relaxed);
+    if e == 0 || SHOW_HANDLER.set(Box::new(f)).is_err() {
+        return;
+    }
+    let mut wait = std::ptr::null_mut();
+    // L'événement se réarme tout seul (auto-reset) : l'attente reprend après chaque appel.
+    unsafe {
+        RegisterWaitForSingleObject(&mut wait, e as _, Some(fired), std::ptr::null(), INFINITE, WT_EXECUTEDEFAULT);
+    }
+}
+
+static FOREGROUND_HANDLER: std::sync::OnceLock<Box<dyn Fn(isize) + Send + Sync>> = std::sync::OnceLock::new();
+
+/// Appelle `f` (dans le fil de l'interface, par sa boucle de messages) à chaque changement
+/// de fenêtre au premier plan, avec la poignée de la nouvelle. À appeler depuis ce fil.
+pub fn on_foreground_changed(f: impl Fn(isize) + Send + Sync + 'static) {
+    use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{EVENT_SYSTEM_FOREGROUND, WINEVENT_OUTOFCONTEXT};
+    unsafe extern "system" fn changed(_: HWINEVENTHOOK, _: u32, hwnd: HWND, _: i32, _: i32, _: u32, _: u32) {
+        if let Some(f) = FOREGROUND_HANDLER.get() {
+            f(hwnd as isize);
+        }
+    }
+    if FOREGROUND_HANDLER.set(Box::new(f)).is_err() {
+        return;
+    }
+    unsafe {
+        SetWinEventHook(
+            EVENT_SYSTEM_FOREGROUND,
+            EVENT_SYSTEM_FOREGROUND,
+            std::ptr::null_mut(),
+            Some(changed),
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT,
+        );
+    }
+}
+
+/// Le lancement au démarrage est inscrit dans le registre.
+pub fn starts_with_windows() -> bool {
+    let key = wide(RUN_KEY);
+    let name = wide(RUN_VALUE);
+    let mut size = 0u32;
+    unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            key.as_ptr(),
+            name.as_ptr(),
+            RRF_RT_REG_SZ,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut size,
+        ) == 0
+    }
+}
+
+/// Ouvre une adresse web ou un fichier avec l'application choisie dans Windows.
+/// L'appelant vérifie avant ce qu'il ouvre (adresses http(s), types de fichiers sans danger).
+pub fn open(target: &str) {
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    let verb = wide("open");
+    let t = wide(target);
+    let r = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            verb.as_ptr(),
+            t.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    // Valeur ≤ 32 : échec (pas d'application associée, par exemple).
+    if (r as isize) <= 32 {
+        tracing::warn!(code = r as isize, "ouverture impossible");
+    }
+}
+
+/// Fenêtre parente d'une boîte de dialogue, passée d'un fil à l'autre par sa poignée.
+pub struct Parent(pub isize);
+
+impl raw_window_handle::HasWindowHandle for Parent {
+    fn window_handle(&self) -> Result<raw_window_handle::WindowHandle<'_>, raw_window_handle::HandleError> {
+        let h = std::num::NonZeroIsize::new(self.0).ok_or(raw_window_handle::HandleError::Unavailable)?;
+        let raw = RawWindowHandle::Win32(raw_window_handle::Win32WindowHandle::new(h));
+        // La fenêtre reste ouverte pendant la boîte (sinon Windows ignore la poignée).
+        Ok(unsafe { raw_window_handle::WindowHandle::borrow_raw(raw) })
+    }
+}
+
+impl raw_window_handle::HasDisplayHandle for Parent {
+    fn display_handle(&self) -> Result<raw_window_handle::DisplayHandle<'_>, raw_window_handle::HandleError> {
+        Ok(raw_window_handle::DisplayHandle::windows())
+    }
+}
