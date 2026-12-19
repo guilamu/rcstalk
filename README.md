@@ -100,8 +100,8 @@ gh attestation verify rcstalk-0.1.3-windows-x64.zip --repo guilamu/rcstalk
 ```
 
 RCSTalk keeps its settings, encrypted session and session log in `%APPDATA%\RCSTalk`, and
-its Google sign-in in `%LOCALAPPDATA%\RCSTalk`. To remove it, turn off "Launch at Windows
-startup" if you enabled it, then delete `rcstalk.exe` and those two folders.
+its Google sign-in in `%LOCALAPPDATA%\RCSTalk`. Files you open are copied to `%TEMP%\RCSTalk`. To remove it, turn off "Launch at Windows
+startup" if you enabled it, then delete `rcstalk.exe` and those three folders.
 
 ## Build
 
@@ -181,6 +181,14 @@ First public release.
 - Alerts with a reply box, and a notification area icon with recent conversations and
   "Mark all as read".
 - Light, dark and system themes. Interface in English, French and Spanish.
+
+## Code signing policy
+
+Releases are not signed yet. The plan is to apply for free code signing provided by
+[SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+
+- Committer, reviewer and approver: [guilamu](https://github.com/guilamu)
+- [Privacy policy](PRIVACY.md)
 
 ## Status and disclaimer
 
