@@ -104,7 +104,7 @@ jobs:
     needs: build
     if: github.event_name == 'push'
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 25
     permissions:
       contents: write # create the draft release
       id-token: write # sign the attestation
@@ -122,6 +122,61 @@ jobs:
           subject-path: |
             dist/rcstalk.exe
             dist/*.zip
+
+      # Optional: needs the VT_API_KEY secret. Never blocks the release (false positives,
+      # VirusTotal unavailable). Adds the report link to the notes, the result to the run page.
+      - name: Scan the exe with VirusTotal
+        continue-on-error: true
+        timeout-minutes: 12
+        env:
+          VT_API_KEY: ${{ secrets.VT_API_KEY }}
+        shell: python
+        run: |
+          import hashlib, json, os, sys, time, urllib.request, uuid
+
+          key = os.environ.get("VT_API_KEY", "").strip()
+          if not key:
+              print("::notice::No VT_API_KEY secret: VirusTotal scan skipped")
+              sys.exit(0)
+
+          def call(path, data=None, content_type=None):
+              request = urllib.request.Request("https://www.virustotal.com/api/v3" + path, data=data)
+              request.add_header("x-apikey", key)
+              if content_type:
+                  request.add_header("Content-Type", content_type)
+              with urllib.request.urlopen(request, timeout=120) as answer:
+                  return json.load(answer)["data"]
+
+          with open("dist/rcstalk.exe", "rb") as f:
+              exe = f.read()
+          boundary = uuid.uuid4().hex
+          body = (
+              f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="rcstalk.exe"\r\n'
+              "Content-Type: application/octet-stream\r\n\r\n"
+          ).encode() + exe + f"\r\n--{boundary}--\r\n".encode()
+          analysis = call("/files", body, f"multipart/form-data; boundary={boundary}")["id"]
+
+          report = "https://www.virustotal.com/gui/file/" + hashlib.sha256(exe).hexdigest()
+          with open("dist/notes.md", "a", encoding="utf-8") as notes:
+              notes.write(f"\n[VirusTotal report for rcstalk.exe]({report})\n")
+          print(report)
+
+          # Free API: 4 requests per minute.
+          for _ in range(30):
+              time.sleep(20)
+              result = call(f"/analyses/{analysis}")["attributes"]
+              if result["status"] == "completed":
+                  break
+          else:
+              print("::warning::VirusTotal has not finished yet, see the report")
+              sys.exit(0)
+
+          flagged = [f"{name}: {r['result']}" for name, r in sorted(result["results"].items())
+                     if r["category"] in ("malicious", "suspicious")]
+          summary = f"VirusTotal: {len(flagged)} detection(s). " + "; ".join(flagged)
+          print(("::warning::" if flagged else "::notice::") + summary)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as page:
+              page.write(f"{summary}\n\n[Report]({report})\n")
 
       - name: Create the draft release
         env:

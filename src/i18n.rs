@@ -68,12 +68,23 @@ pub fn trf(en: &'static str, args: &[&dyn std::fmt::Display]) -> String {
     out
 }
 
+/// La langue est commune à tout le programme : les tests qui en dépendent prennent ce
+/// verrou, pour ne pas se gêner (ils tournent en parallèle). Remet l'anglais.
+#[cfg(test)]
+pub fn test_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    set_rust("en");
+    guard
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn traductions() {
+        let _langue = test_lock();
         // Toutes les entrées ont les trois langues et le même nombre de {}.
         for (en, [fr, es]) in table() {
             let n = en.matches("{}").count();

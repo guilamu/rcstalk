@@ -2,7 +2,7 @@
 
 **A native, lightweight portable Windows client for your phone's SMS and RCS, in small windows inspired by Google Talk.**
 
-**Current version: v0.1.2** · [Download for Windows](https://github.com/guilamu/rcstalk/releases/latest) (portable .exe)
+**Current version: v0.1.3** · [Download for Windows](https://github.com/guilamu/rcstalk/releases/latest) (portable .exe)
 
 ![RCSTalk: conversation list, a conversation, a separate group window, a new conversation and an alert](captures/rcstalk.png)
 
@@ -92,6 +92,13 @@ It needs Windows 10 or 11 and the Microsoft Edge WebView2 runtime, which comes w
 Windows 11 and is only used to sign in to Google and to renew that sign-in. Windows SmartScreen may warn
 about an unsigned executable: choose "More info", then "Run anyway".
 
+Since v0.1.3, GitHub Actions builds each release from the source in this repository. To check that
+your download is one of those builds, use the [GitHub CLI](https://cli.github.com):
+
+```
+gh attestation verify rcstalk-0.1.3-windows-x64.zip --repo guilamu/rcstalk
+```
+
 RCSTalk keeps its settings, encrypted session and session log in `%APPDATA%\RCSTalk`, and
 its Google sign-in in `%LOCALAPPDATA%\RCSTalk`. To remove it, turn off "Launch at Windows
 startup" if you enabled it, then delete `rcstalk.exe` and those two folders.
@@ -113,6 +120,18 @@ rcstalk --demo [--dark] [--no-taskbar] [--shots <folder>]
 ```
 
 ## Changelog
+
+### 0.1.3 (2026-12-19)
+
+**Changed**
+
+- Releases are now built by GitHub Actions from the source in this repository, with an
+  attestation that lets anyone check where a download comes from.
+
+**Fixed**
+
+- RCSTalk did not start on PCs without the Microsoft Visual C++ runtime (`VCRUNTIME140.dll`).
+  The runtime is now included in `rcstalk.exe`.
 
 ### 0.1.2 (2026-12-19)
 
@@ -165,7 +184,7 @@ First public release.
 
 ## Status and disclaimer
 
-RCSTalk is an early, personal project (v0.1.2). It relies on an unofficial,
+RCSTalk is an early, personal project (v0.1.3). It relies on an unofficial,
 reverse-engineered protocol that Google may change at any time. It is **not affiliated
 with or endorsed by Google**. Google Talk, Google Messages and Android are trademarks
 of Google LLC. Use at your own risk.

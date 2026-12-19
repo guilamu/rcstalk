@@ -2097,6 +2097,7 @@ mod tests {
 
     #[test]
     fn dates_courtes() {
+        let _langue = crate::i18n::test_lock();
         let d = |y, m, j| chrono::NaiveDate::from_ymd_opt(y, m, j).unwrap();
         crate::i18n::set_rust("en");
         assert_eq!(short_date(d(2026, 12, 17), d(2026, 12, 18)), "Dec 17");
@@ -2127,6 +2128,7 @@ mod tests {
 
     #[test]
     fn dates() {
+        let _langue = crate::i18n::test_lock();
         let d = |y, m, j| chrono::NaiveDate::from_ymd_opt(y, m, j).unwrap();
         let today = d(2026, 12, 18);
         assert_eq!(day_label(today, today), "Today");
