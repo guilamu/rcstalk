@@ -2,7 +2,7 @@
 
 **A native, lightweight portable Windows client for your phone's SMS and RCS, in small windows inspired by Google Talk.**
 
-**Current version: v0.1.3** · [Download for Windows](https://github.com/guilamu/rcstalk/releases/latest) (portable .exe)
+**Current version: v0.1.4** · [Download for Windows](https://github.com/guilamu/rcstalk/releases/latest) (portable .exe)
 
 ![RCSTalk: conversation list, a conversation, a separate group window, a new conversation and an alert](captures/rcstalk.png)
 
@@ -96,12 +96,13 @@ Since v0.1.3, GitHub Actions builds each release from the source in this reposit
 your download is one of those builds, use the [GitHub CLI](https://cli.github.com):
 
 ```
-gh attestation verify rcstalk-0.1.3-windows-x64.zip --repo guilamu/rcstalk
+gh attestation verify rcstalk-0.1.4-windows-x64.zip --repo guilamu/rcstalk
 ```
 
 RCSTalk keeps its settings, encrypted session and session log in `%APPDATA%\RCSTalk`, and
-its Google sign-in in `%LOCALAPPDATA%\RCSTalk`. Files you open are copied to `%TEMP%\RCSTalk`. To remove it, turn off "Launch at Windows
-startup" if you enabled it, then delete `rcstalk.exe` and those three folders.
+its Google sign-in in `%LOCALAPPDATA%\RCSTalk`. Files you open are copied to `%TEMP%\RCSTalk`;
+from v0.1.4, these copies are deleted the next time RCSTalk starts. To remove RCSTalk, turn off
+"Launch at Windows startup" if you enabled it, then delete `rcstalk.exe` and those three folders.
 
 ## Build
 
@@ -120,6 +121,13 @@ rcstalk --demo [--dark] [--no-taskbar] [--shots <folder>]
 ```
 
 ## Changelog
+
+### 0.1.4 (2026-12-19)
+
+**Fixed**
+
+- Copies of the files you open stayed in `%TEMP%\RCSTalk`. They are now deleted the next time
+  RCSTalk starts. To keep a file, or edit it, save it first.
 
 ### 0.1.3 (2026-12-19)
 
@@ -192,7 +200,7 @@ Releases are not signed yet. The plan is to apply for free code signing provided
 
 ## Status and disclaimer
 
-RCSTalk is an early, personal project (v0.1.3). It relies on an unofficial,
+RCSTalk is an early, personal project (v0.1.4). It relies on an unofficial,
 reverse-engineered protocol that Google may change at any time. It is **not affiliated
 with or endorsed by Google**. Google Talk, Google Messages and Android are trademarks
 of Google LLC. Use at your own risk.

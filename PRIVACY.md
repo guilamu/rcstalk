@@ -17,7 +17,8 @@ If you click a link in a message, it opens in your default browser.
 - In `%APPDATA%\RCSTalk`: your settings, the session and the cached conversation list (both encrypted
   with Windows DPAPI), and a plain-text `session.log` that contains no messages, cookies or tokens.
 - In `%LOCALAPPDATA%\RCSTalk`: the browser profile of the Google sign-in window, including its cookies.
-- In `%TEMP%\RCSTalk`: temporary copies of files you open from a conversation.
+- In `%TEMP%\RCSTalk`: temporary copies of files you open from a conversation. From
+  v0.1.4, they are deleted the next time RCSTalk starts.
 
 ## How to delete it
 

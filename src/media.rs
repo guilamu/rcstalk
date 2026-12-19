@@ -137,6 +137,27 @@ pub fn temp_dir() -> PathBuf {
     std::env::temp_dir().join("RCSTalk")
 }
 
+/// Efface les copies ouvertes lors des lancements précédents. À appeler au démarrage, une
+/// fois seul : un fichier encore ouvert et verrouillé est laissé pour la fois suivante.
+pub fn clear_temp_files() {
+    clear_files(&temp_dir());
+}
+
+/// Efface les fichiers placés directement dans `dir`, puis le dossier s'il est vide. Ne suit
+/// aucun lien et ne descend pas dans les sous-dossiers : RCSTalk n'en crée pas.
+fn clear_files(dir: &Path) {
+    if !std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for e in entries.flatten() {
+        if e.file_type().is_ok_and(|t| t.is_file()) {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+    let _ = std::fs::remove_dir(dir);
+}
+
 /// « 1,2 Mo » / « 340 Ko ».
 pub fn size_label(bytes: i64) -> String {
     if bytes <= 0 {
@@ -349,6 +370,29 @@ mod tests {
         assert_eq!(safe_file_name("a:b*c.png", "image/png"), "abc.png");
         assert!(!can_open("application/x-msdownload"));
         assert!(can_open("image/png"));
+    }
+
+    #[test]
+    fn copies_effacees() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = std::env::temp_dir().join(format!("rcstalk-test-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("sous-dossier")).unwrap();
+        for f in ["a.jpg", "b (2).pdf", "ouvert.mp4", "sous-dossier/garde.txt"] {
+            std::fs::write(dir.join(f), "x").unwrap();
+        }
+        // Verrouillé, comme par un lecteur vidéo : laissé, sans empêcher le reste.
+        let open = std::fs::OpenOptions::new().read(true).share_mode(1).open(dir.join("ouvert.mp4")).unwrap();
+        clear_files(&dir);
+        assert!(!dir.join("a.jpg").exists() && !dir.join("b (2).pdf").exists());
+        assert!(dir.join("ouvert.mp4").exists());
+        drop(open);
+        clear_files(&dir);
+        assert!(!dir.join("ouvert.mp4").exists());
+        assert!(dir.join("sous-dossier/garde.txt").exists());
+        std::fs::remove_dir_all(dir.join("sous-dossier")).unwrap();
+        clear_files(&dir);
+        assert!(!dir.exists());
+        clear_files(&dir); // absent : sans effet
     }
 
     #[test]

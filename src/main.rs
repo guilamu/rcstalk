@@ -38,6 +38,9 @@ fn main() -> Result<(), slint::PlatformError> {
     if !demo && !win::claim_single_instance() {
         return Ok(());
     }
+    if !demo {
+        media::clear_temp_files();
+    }
 
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
