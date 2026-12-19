@@ -353,6 +353,9 @@ component ChatPane inherits Rectangle {
             VerticalLayout {
                 padding-top: 6px;
                 padding-bottom: 6px;
+                // Conversation plus courte que la fenêtre : le vide reste en bas. Sans cela,
+                // la mise en page le répartit sous chaque message.
+                alignment: start;
                 if root.has-older: HorizontalLayout {
                     alignment: center;
                     padding-bottom: 4px;
@@ -881,7 +884,7 @@ export component MainWindow inherits Window {
     min-width: 280px;
     min-height: 440px;
 
-    // "choose", "emoji", "connecting", "ready", "error"
+    // "choose", "signin" (compte Google à reconnecter, téléphone toujours associé), "emoji", "connecting", "ready", "error"
     in property <string> state: "connecting";
     // Dans l'état "ready" : "list", "chat" (conversation à la place de la liste), "new", "settings".
     in property <string> view: "list";
@@ -946,6 +949,36 @@ export component MainWindow inherits Window {
                 text: @tr("Sign in to the Google account used by Messages, then confirm on your phone.");
                 font-size: 13px;
                 color: Theme.muted;
+                wrap: word-wrap;
+                horizontal-alignment: center;
+            }
+            Button {
+                text: @tr("Sign in with Google");
+                primary: true;
+                clicked => { root.pair(); }
+            }
+        }
+
+        if root.state == "signin": VerticalLayout {
+            padding: 24px;
+            spacing: 12px;
+            alignment: center;
+            Text {
+                text: @tr("Sign in again");
+                font-size: 16px;
+                font-weight: 600;
+                horizontal-alignment: center;
+            }
+            Text {
+                text: @tr("Your Google sign-in has expired. Your phone is still paired.");
+                font-size: 13px;
+                color: Theme.muted;
+                wrap: word-wrap;
+                horizontal-alignment: center;
+            }
+            if root.status-text != "": Text {
+                text: root.status-text;
+                font-size: 13px;
                 wrap: word-wrap;
                 horizontal-alignment: center;
             }

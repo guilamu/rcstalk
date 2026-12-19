@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use gmessages_proto::{
     AccountPairingOptions, BotGuardAttestation, CancelToken, Client, Config, Conversation, Cursor, Error, Event, Folder,
-    GetOrCreateOutcome, Media, MediaAvailability, OutgoingMessage, PairingError, SendResult, Session,
+    GetOrCreateOutcome, LogoutReason, Media, MediaAvailability, OutgoingMessage, PairingError, SendResult, Session,
     pair_with_google_account,
 };
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -346,6 +346,7 @@ async fn wait_retry(rx: &mut UnboundedReceiver<Cmd>, delay: Option<std::time::Du
             c = rx.recv() => match c {
                 None => return None,
                 Some(Cmd::Retry { forget }) => return Some(forget),
+                Some(Cmd::Pair) => return Some(false),
                 // Pas connecté : dissocier revient à oublier la session.
                 Some(Cmd::Unpair) => return Some(true),
                 Some(Cmd::Send { conv, text }) => {
@@ -380,13 +381,103 @@ async fn wait_retry(rx: &mut UnboundedReceiver<Cmd>, delay: Option<std::time::Du
     }
 }
 
+/// Oublie la session et le compte Google connecté dans la fenêtre de connexion.
+async fn forget_all() {
+    forget_session();
+    let _ = tokio::task::spawn_blocking(login::forget_profile).await;
+}
+
+/// Google refuse les cookies du compte (HTTP 401) : l'association avec le téléphone, elle,
+/// tient toujours. Un autre refus (403, 404, dissociation) veut dire qu'elle est perdue.
+fn cookies_refused(reason: &LogoutReason) -> bool {
+    match reason {
+        LogoutReason::AccountLoggedOut => true,
+        LogoutReason::CredentialsRejected(m) => m.contains("HTTP 401"),
+        _ => false,
+    }
+}
+
+/// Met les cookies neufs dans la session enregistrée, et l'identité de leur navigateur
+/// dans la configuration.
+fn adopt_login(login: login::Login, config: &mut Config) {
+    if let Some(id) = login.identity.filter(|i| !i.user_agent.is_empty()) {
+        save_identity(&id);
+        *config = make_config(Some(&id));
+    }
+    if let Some(mut s) = load_session() {
+        s.cookies = login.cookies;
+        save_session(&s);
+    }
+}
+
+/// Cookies refusés pour la `attempt`-ième fois de suite. 1 : renouvellement sans rien
+/// demander, sinon reconnexion au compte. 2 : reconnexion, d'un profil vidé. 3 : nouvelle
+/// association. Faux : l'interface est fermée.
+async fn renew_sign_in(rx: &mut UnboundedReceiver<Cmd>, config: &mut Config, attempt: u32) -> bool {
+    if attempt > 2 {
+        log_session("sign-in still refused: pairing again");
+        forget_all().await;
+        return true;
+    }
+    ui::post(|s| s.show_state("connecting", crate::i18n::tr("Renewing the Google sign-in…")));
+    if attempt == 1 {
+        match login::google_renew().await {
+            Ok(l) => {
+                log_session("sign-in renewed");
+                adopt_login(l, config);
+                return true;
+            }
+            Err(e) => log_session(&format!("sign-in not renewed: {e}")),
+        }
+    } else {
+        let _ = tokio::task::spawn_blocking(login::forget_profile).await;
+    }
+    let mut error = String::new();
+    loop {
+        let text = std::mem::take(&mut error);
+        ui::post(move |s| s.show_state("signin", &text));
+        match wait_retry(rx, None).await {
+            None => return false,
+            Some(true) => {
+                forget_all().await;
+                return true;
+            }
+            Some(false) => {}
+        }
+        ui::post(|s| {
+            s.show_state(
+                "connecting",
+                crate::i18n::tr("Sign in to your Google account in the window that just opened."),
+            )
+        });
+        match login::google_login().await {
+            Ok(l) => {
+                log_session("signed in again");
+                adopt_login(l, config);
+                return true;
+            }
+            Err(e) => error = e,
+        }
+    }
+}
+
 async fn run(mut rx: UnboundedReceiver<Cmd>) {
     let mut config = make_config(load_identity().as_ref());
     let mut cache_shown = false;
     // Échecs de connexion de suite : nouvel essai automatique, de plus en plus espacé.
     let mut failures: u32 = 0;
+    // Refus des cookies de suite, sans connexion durable entre eux.
+    let mut refusals: u32 = 0;
+    // Essai : cookies rendus invalides au premier tour, pour provoquer un renouvellement.
+    let mut spoil = std::env::var_os("RCSTALK_TEST_COOKIES").is_some();
     loop {
-        let session = match load_session() {
+        let session = load_session().map(|mut s| {
+            if std::mem::take(&mut spoil) {
+                s.cookies.values_mut().for_each(|v| *v = "x".into());
+            }
+            s
+        });
+        let session = match session {
             Some(s) => s,
             None => {
                 ui::post(|s| s.show_state("choose", ""));
@@ -400,6 +491,8 @@ async fn run(mut rx: UnboundedReceiver<Cmd>) {
                         s
                     }
                     Err(msg) => {
+                        // Autre compte possible au prochain essai.
+                        let _ = tokio::task::spawn_blocking(login::forget_profile).await;
                         ui::post(move |s| s.show_state("error", &msg));
                         match wait_retry(&mut rx, None).await {
                             None => return,
@@ -421,7 +514,14 @@ async fn run(mut rx: UnboundedReceiver<Cmd>) {
             Ok(x) => x,
             Err(e) if e.is_session_gone() => {
                 log_session(&format!("session refused at connection: {e}"));
-                forget_session();
+                if cookies_refused(&LogoutReason::CredentialsRejected(e.to_string())) {
+                    refusals += 1;
+                    if !renew_sign_in(&mut rx, &mut config, refusals).await {
+                        return;
+                    }
+                } else {
+                    forget_session();
+                }
                 continue;
             }
             Err(e) => {
@@ -437,7 +537,7 @@ async fn run(mut rx: UnboundedReceiver<Cmd>) {
                     None => return,
                     Some(forget) => {
                         if forget {
-                            forget_session();
+                            forget_all().await;
                         }
                         continue;
                     }
@@ -447,6 +547,7 @@ async fn run(mut rx: UnboundedReceiver<Cmd>) {
 
         failures = 0;
         log_session("connected");
+        let connected_at = std::time::Instant::now();
         ui::post(|s| {
             s.show_state("ready", "");
             s.set_footer(crate::i18n::tr("Loading conversations…"));
@@ -459,6 +560,7 @@ async fn run(mut rx: UnboundedReceiver<Cmd>) {
         }
 
         let mut logged_out = false;
+        let mut renew = false;
         loop {
             tokio::select! {
                 ev = events.recv() => match ev {
@@ -466,7 +568,10 @@ async fn run(mut rx: UnboundedReceiver<Cmd>) {
                     Some(Event::LoggedOut(reason)) => {
                         tracing::warn!(?reason, "session terminée");
                         log_session(&format!("session ended: {reason:?}"));
-                        forget_session();
+                        renew = cookies_refused(&reason);
+                        if !renew {
+                            forget_session();
+                        }
                         logged_out = true;
                         break;
                     }
@@ -480,7 +585,7 @@ async fn run(mut rx: UnboundedReceiver<Cmd>) {
                         if let Err(e) = client.unpair().await {
                             tracing::warn!(%e, "dissociation : le téléphone n'a pas confirmé");
                         }
-                        forget_session();
+                        forget_all().await;
                         logged_out = true;
                         break;
                     }
@@ -489,7 +594,15 @@ async fn run(mut rx: UnboundedReceiver<Cmd>) {
             }
         }
         client.disconnect();
-        if !logged_out {
+        if renew {
+            if connected_at.elapsed() > std::time::Duration::from_secs(120) {
+                refusals = 0;
+            }
+            refusals += 1;
+            if !renew_sign_in(&mut rx, &mut config, refusals).await {
+                return;
+            }
+        } else if !logged_out {
             // Flux coupé sans fin de session : on patiente avant de se reconnecter.
             ui::post(|s| s.set_footer(crate::i18n::tr("Connection lost, reconnecting…")));
             tokio::time::sleep(std::time::Duration::from_secs(5)).await;

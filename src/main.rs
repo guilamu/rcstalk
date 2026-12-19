@@ -21,8 +21,10 @@ const DEFAULT_LOGS: &str = "warn";
 
 fn main() -> Result<(), slint::PlatformError> {
     // Processus fils de la connexion Google : rien d'autre ne doit écrire sur la sortie.
-    if std::env::args().any(|a| a == login::ARG) {
-        login::run_window();
+    for a in std::env::args() {
+        if a == login::ARG || a == login::ARG_RENEW {
+            login::run_window(a == login::ARG_RENEW);
+        }
     }
 
     // Mode démonstration (captures d'écran) : données fictives, sans téléphone.

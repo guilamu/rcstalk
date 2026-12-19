@@ -75,6 +75,11 @@ pub fn start(shots: Option<PathBuf>) {
         Box::new(|s, d| shot(s.main.window(), d, "conversation")),
         Box::new(|s, _| {
             s.main.set_view("list".into());
+            s.open_chat("dental");
+        }),
+        Box::new(|s, d| shot(s.main.window(), d, "short")),
+        Box::new(|s, _| {
+            s.main.set_view("list".into());
             s.open_new();
         }),
         Box::new(|s, _| {
@@ -268,6 +273,11 @@ fn messages(conv: &str) -> Vec<Message> {
         "daniel" => vec![
             msg(conv, "d1", ME, 0, hm(11, 30), Some("Table's booked for noon at Luigi's"), None),
             msg(conv, "d2", "daniel-p", 0, hm(11, 52), Some("Running 10 min late, save me a seat!"), None),
+        ],
+        // Conversation plus courte que la fenêtre, avec de longues adresses.
+        "dental" => vec![
+            msg(conv, "r1", "dental-p", 6, hm(9, 0), Some("Hello,\nYour appointment is on Tuesday at 10:30 AM.\nView or change it here: https://example.com/visits/SmYeZt3MxmoFs4stbhjpKR"), None),
+            msg(conv, "r2", "dental-p", 5, hm(10, 0), Some("Reminder: appointment on Tuesday at 10:30 AM. Reply C to confirm."), None),
         ],
         "olivia" => vec![
             msg(conv, "o1", ME, 1, hm(20, 50), Some("You should read Project Hail Mary next"), None),

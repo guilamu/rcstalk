@@ -545,7 +545,7 @@ impl State {
         }
         self.main.set_state(state.into());
         self.main.set_status_text(text.into());
-        if matches!(state, "choose" | "emoji") && !self.main.window().is_visible() {
+        if matches!(state, "choose" | "emoji" | "signin") && !self.main.window().is_visible() {
             self.show_main();
         }
         self.set_paired(state == "ready");
