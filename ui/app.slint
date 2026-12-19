@@ -58,6 +58,7 @@ export global Prefs {
     in-out property <bool> hide-notification-content;
     in-out property <bool> sound;
     in-out property <bool> taskbar-flash;
+    in-out property <bool> check-updates;
     // Numéro de version, affiché au bas des Paramètres.
     in property <string> version;
     in property <bool> paired;
@@ -864,10 +865,53 @@ component SettingsPane inherits Rectangle {
                 }
 
                 Separator { }
+                PrefCheck {
+                    text: @tr("Check for updates");
+                    note: @tr("Once a day, on GitHub. Nothing is installed.");
+                    checked <=> Prefs.check-updates;
+                }
                 Muted {
                     text: "RCSTalk " + Prefs.version;
                 }
             }
+        }
+    }
+}
+
+// Nouvelle version : un clic ouvre sa page, la croix cache la ligne jusqu'à la suivante.
+component UpdateBar inherits Rectangle {
+    in property <string> version;
+    callback open();
+    callback dismiss();
+    background: touch.has-hover ? Palette.accent-background.with-alpha(0.25) : Palette.accent-background.with-alpha(0.15);
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 8px;
+        padding-top: 2px;
+        padding-bottom: 2px;
+        Rectangle {
+            horizontal-stretch: 1;
+            accessible-role: button;
+            accessible-label: label.text;
+            accessible-action-default => { root.open(); }
+            label := Text {
+                width: 100%;
+                height: 100%;
+                text: @tr("Version {} is available", root.version);
+                font-size: 13px;
+                overflow: elide;
+                vertical-alignment: center;
+            }
+            touch := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.open(); }
+            }
+        }
+        IconButton {
+            icon: @image-url("icons/close.svg");
+            label: @tr("Close");
+            icon-size: 12px;
+            clicked => { root.dismiss(); }
         }
     }
 }
@@ -894,6 +938,8 @@ export component MainWindow inherits Window {
     in property <string> status-text;
     in property <[ConvItem]> conversations;
     in-out property <string> filter;
+    // Nouvelle version annoncée en haut de la liste ("" : aucune).
+    in property <string> update-version;
 
     // Conversation affichée dans la fenêtre principale.
     in property <string> chat-name;
@@ -933,6 +979,8 @@ export component MainWindow inherits Window {
     callback new-accepted();
     callback back-to-list();
     callback open-settings();
+    callback open-update();
+    callback dismiss-update();
 
     VerticalLayout {
         if root.state == "choose": VerticalLayout {
@@ -1037,6 +1085,11 @@ export component MainWindow inherits Window {
                     label: @tr("Settings");
                     clicked => { root.open-settings(); }
                 }
+            }
+            if root.update-version != "": UpdateBar {
+                version: root.update-version;
+                open => { root.open-update(); }
+                dismiss => { root.dismiss-update(); }
             }
             ListView {
                 vertical-stretch: 1;

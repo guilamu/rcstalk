@@ -7,6 +7,7 @@ use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 pub const MENU_OPEN: &str = "ouvrir";
 pub const MENU_SETTINGS: &str = "parametres";
 pub const MENU_QUIT: &str = "quitter";
+pub const MENU_UPDATE: &str = "mise-a-jour";
 pub const MENU_READ_ALL: &str = "tout-lu";
 /// Préfixe des entrées de conversation, suivi de l'identifiant.
 pub const MENU_CONV: &str = "conv:";
@@ -15,6 +16,8 @@ pub struct Tray {
     icon: TrayIcon,
     look: (bool, bool),
     entries: Vec<(String, String)>,
+    /// Nouvelle version annoncée dans le menu.
+    update: Option<String>,
     /// Info-bulle affichée (Windows n'est appelé que si elle change).
     tip: String,
 }
@@ -107,9 +110,10 @@ impl Tray {
             icon,
             look: (monochrome, dot),
             entries: Vec::new(),
+            update: None,
             tip: String::new(),
         };
-        t.set_menu(Vec::new(), true);
+        t.set_menu(Vec::new(), None, true);
         Some(t)
     }
 
@@ -130,14 +134,18 @@ impl Tray {
         }
     }
 
-    /// Menu : ouvrir, conversations récentes (id, libellé), paramètres, quitter.
-    pub fn set_menu(&mut self, entries: Vec<(String, String)>, force: bool) {
-        if !force && entries == self.entries {
+    /// Menu : nouvelle version s'il y en a une, ouvrir, conversations récentes (id, libellé), paramètres, quitter.
+    pub fn set_menu(&mut self, entries: Vec<(String, String)>, update: Option<String>, force: bool) {
+        if !force && entries == self.entries && update == self.update {
             return;
         }
         let menu = Menu::new();
         // Numéro de version, en tête et grisé.
         let _ = menu.append(&MenuItem::new(concat!("RCSTalk v", env!("CARGO_PKG_VERSION")), false, None));
+        if let Some(v) = &update {
+            let label = crate::i18n::trf("Version {} is available", &[v]);
+            let _ = menu.append(&MenuItem::with_id(MENU_UPDATE, label, true, None));
+        }
         let _ = menu.append(&PredefinedMenuItem::separator());
         let _ = menu.append(&MenuItem::with_id(MENU_OPEN, crate::i18n::tr("Open RCSTalk"), true, None));
         if !entries.is_empty() {
@@ -152,6 +160,7 @@ impl Tray {
         let _ = menu.append(&MenuItem::with_id(MENU_QUIT, crate::i18n::tr("Quit"), true, None));
         self.icon.set_menu(Some(Box::new(menu)));
         self.entries = entries;
+        self.update = update;
     }
 }
 

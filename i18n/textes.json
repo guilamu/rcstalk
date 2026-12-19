@@ -146,5 +146,8 @@
   {"en":"the pasted image could not be read.","fr":"l'image collée n'a pas pu être lue.","es":"no se pudo leer la imagen pegada."},
   {"en":"the phone has not received it yet.","fr":"le téléphone ne l'a pas encore reçu.","es":"el teléfono aún no lo ha recibido."},
   {"en":"this type of file can only be saved.","fr":"ce type de fichier peut seulement être enregistré.","es":"este tipo de archivo solo se puede guardar."},
-  {"en":"file too large (more than {} MB).","fr":"fichier trop gros (plus de {} Mo).","es":"archivo demasiado grande (más de {} MB)."}
+  {"en":"file too large (more than {} MB).","fr":"fichier trop gros (plus de {} Mo).","es":"archivo demasiado grande (más de {} MB)."},
+  {"en":"Version {} is available","fr":"La version {} est disponible","es":"La versión {} está disponible"},
+  {"en":"Check for updates","fr":"Vérifier les mises à jour","es":"Buscar actualizaciones"},
+  {"en":"Once a day, on GitHub. Nothing is installed.","fr":"Une fois par jour, auprès de GitHub. Rien n'est installé.","es":"Una vez al día, en GitHub. No se instala nada."}
 ]

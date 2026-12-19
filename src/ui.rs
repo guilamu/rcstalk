@@ -16,7 +16,7 @@ use tray_icon::{MouseButton, MouseButtonState, TrayIconEvent};
 use crate::backend::Cmd;
 use crate::settings::{Geometry, Settings};
 use crate::tray::{self, Tray};
-use crate::{media, win};
+use crate::{media, updates, win};
 use crate::{AlertWindow, ChatWindow, ContactItem, ConvItem, MainWindow, MsgItem, Prefs, SettingsWindow};
 
 pub mod demo;
@@ -256,6 +256,8 @@ pub struct State {
     alert_timer: slint::Timer,
     /// Fenêtre au premier plan au dernier changement (poignée Windows).
     last_foreground: isize,
+    /// Version plus récente publiée sur GitHub.
+    update: Option<String>,
 }
 
 thread_local! {
@@ -371,6 +373,12 @@ pub fn init(main: &MainWindow, cmd: UnboundedSender<Cmd>, settings: Settings) {
     main.on_open_settings(|| {
         with(|s| s.open_settings());
     });
+    main.on_open_update(|| {
+        with(|s| s.open_update());
+    });
+    main.on_dismiss_update(|| {
+        with(|s| s.dismiss_update());
+    });
     let prefs = main.global::<Prefs>();
     prefs.on_changed(|| {
         with(|s| s.settings_changed(false));
@@ -447,9 +455,13 @@ pub fn init(main: &MainWindow, cmd: UnboundedSender<Cmd>, settings: Settings) {
             typing_timer: slint::Timer::default(),
             alert_timer: slint::Timer::default(),
             last_foreground: 0,
+            update: None,
         })
     });
-    with(|s| s.apply_theme(false));
+    with(|s| {
+        s.apply_theme(false);
+        updates::set_enabled(s.settings.check_updates);
+    });
     if !start_hidden {
         with(|s| s.show_main());
     }
@@ -1472,6 +1484,7 @@ impl State {
         match id {
             tray::MENU_OPEN => self.show_main(),
             tray::MENU_SETTINGS => self.open_settings(),
+            tray::MENU_UPDATE => self.open_update(),
             tray::MENU_READ_ALL => self.mark_all_read(),
             tray::MENU_QUIT => self.quit(),
             _ => {
@@ -1518,7 +1531,38 @@ impl State {
                 (c.id.clone(), label)
             })
             .collect();
-        tray.set_menu(entries, force);
+        tray.set_menu(entries, self.update.clone(), force);
+    }
+
+    // ------------------------------------------------------------ nouvelle version
+
+    /// GitHub annonce une version plus récente. Le réglage a pu être décoché entre-temps.
+    pub fn update_available(&mut self, version: &str) {
+        if self.settings.check_updates {
+            self.update = Some(version.to_string());
+            self.show_update();
+        }
+    }
+
+    /// Ligne en haut de la liste (sauf si elle a été fermée pour cette version) et menu.
+    fn show_update(&mut self) {
+        let shown = self.update.as_deref().filter(|v| *v != self.settings.dismissed_update);
+        self.main.set_update_version(shown.unwrap_or_default().into());
+        self.refresh_tray(false);
+    }
+
+    fn open_update(&mut self) {
+        if let Some(url) = self.update.as_deref().and_then(updates::page) {
+            win::open(&url);
+        }
+    }
+
+    fn dismiss_update(&mut self) {
+        if let Some(v) = &self.update {
+            self.settings.dismissed_update = v.clone();
+            self.settings.save();
+        }
+        self.show_update();
     }
 
     /// Thème choisi, appliqué à une fenêtre (0 : celui de Windows, laissé tel quel à
@@ -1596,6 +1640,11 @@ impl State {
         } else if !st.tray_enabled {
             self.tray = None;
         }
+        updates::set_enabled(self.settings.check_updates);
+        if !self.settings.check_updates {
+            self.update = None;
+            self.main.set_update_version("".into());
+        }
         self.settings.save();
         // L'autre affichage des réglages reste à jour.
         let paired = self.main.get_state() == "ready";
@@ -1656,6 +1705,7 @@ fn fill_prefs(p: &Prefs, st: &Settings, paired: bool) {
     p.set_hide_notification_content(st.hide_notification_content);
     p.set_sound(st.sound);
     p.set_taskbar_flash(st.taskbar_flash);
+    p.set_check_updates(st.check_updates);
     p.set_paired(paired);
     p.set_confirm_unpair(false);
     p.set_language(crate::i18n::index(&st.language) as i32);
@@ -1675,6 +1725,7 @@ fn read_prefs(p: &Prefs, st: &mut Settings) {
     st.hide_notification_content = p.get_hide_notification_content();
     st.sound = p.get_sound();
     st.taskbar_flash = p.get_taskbar_flash();
+    st.check_updates = p.get_check_updates();
     let i = (p.get_language().max(0) as usize).min(crate::i18n::LANGUAGES.len() - 1);
     st.language = crate::i18n::LANGUAGES[i].to_string();
     st.theme = p.get_theme().clamp(0, 2);

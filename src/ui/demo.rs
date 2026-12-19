@@ -102,6 +102,11 @@ pub fn start(shots: Option<PathBuf>) {
         }),
         Box::new(|s, _| {
             s.hide_alert();
+            s.update_available("9.9.9");
+        }),
+        Box::new(|s, d| shot(s.main.window(), d, "update")),
+        Box::new(|s, _| {
+            s.dismiss_update();
             s.settings.conversations_in_windows = true;
             s.open_chat("climbing");
             if let Some(Chat { view: View::Window(w), .. }) = s.chats.get("climbing") {

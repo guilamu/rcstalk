@@ -9,6 +9,7 @@ mod media;
 mod settings;
 mod tray;
 mod ui;
+mod updates;
 mod win;
 
 slint::include_modules!();

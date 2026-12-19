@@ -2,7 +2,7 @@
 
 **A native, lightweight portable Windows client for your phone's SMS and RCS, in small windows inspired by Google Talk.**
 
-**Current version: v0.1.4** · [Download for Windows](https://github.com/guilamu/rcstalk/releases/latest) (portable .exe)
+**Current version: v0.1.5** · [Download for Windows](https://github.com/guilamu/rcstalk/releases/latest) (portable .exe)
 
 ![RCSTalk: conversation list, a conversation, a separate group window, a new conversation and an alert](captures/rcstalk.png)
 
@@ -23,7 +23,7 @@ and RCS:
   or each in its own window, which you can resize, move or pin on top.
 - **Small footprint on the machine.** It is a single native executable written in Rust:
   no browser engine, no Electron. At rest it uses about **30 MB of memory**, a dozen
-  threads and no CPU (no timers; everything is driven by events).
+  threads and no CPU (everything is driven by events).
 - **Nothing more than you need.** The UI has no menus, no sidebar and no stories. It
   shows names, messages and a reply box.
 
@@ -44,6 +44,8 @@ and RCS:
   and has a "Mark all as read" command. RCSTalk can start with Windows, hidden near the
   clock. The main window can also stay out of the taskbar: minimizing it then hides it,
   and the icon brings it back.
+- **Update notice** (from v0.1.5): RCSTalk asks GitHub once a day whether a newer version exists, and
+  shows a line above the list if so. It never downloads or installs anything, and you can turn it off.
 - Light, dark or system theme. Interface in English, French and Spanish.
 
 <details>
@@ -96,7 +98,7 @@ Since v0.1.3, GitHub Actions builds each release from the source in this reposit
 your download is one of those builds, use the [GitHub CLI](https://cli.github.com):
 
 ```
-gh attestation verify rcstalk-0.1.4-windows-x64.zip --repo guilamu/rcstalk
+gh attestation verify rcstalk-0.1.5-windows-x64.zip --repo guilamu/rcstalk
 ```
 
 RCSTalk keeps its settings, encrypted session and session log in `%APPDATA%\RCSTalk`, and
@@ -121,6 +123,14 @@ rcstalk --demo [--dark] [--no-taskbar] [--shots <folder>]
 ```
 
 ## Changelog
+
+### 0.1.5 (2026-12-19)
+
+**Added**
+
+- RCSTalk tells you when a new version is available, above the conversation list and in the menu of
+  the notification area icon. A click opens its page on GitHub. It checks once a day, downloads and
+  installs nothing, and can be turned off in Settings.
 
 ### 0.1.4 (2026-12-19)
 
@@ -200,7 +210,7 @@ Releases are not signed yet. The plan is to apply for free code signing provided
 
 ## Status and disclaimer
 
-RCSTalk is an early, personal project (v0.1.4). It relies on an unofficial,
+RCSTalk is an early, personal project (v0.1.5). It relies on an unofficial,
 reverse-engineered protocol that Google may change at any time. It is **not affiliated
 with or endorsed by Google**. Google Talk, Google Messages and Android are trademarks
 of Google LLC. Use at your own risk.

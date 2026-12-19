@@ -45,6 +45,10 @@ pub struct Settings {
     pub chat_window: Option<Geometry>,
     /// L'info « RCSTalk reste près de l'horloge » a déjà été montrée.
     pub seen_tray_hint: bool,
+    /// Demander à GitHub, une fois par jour, s'il existe une nouvelle version.
+    pub check_updates: bool,
+    /// Version dont l'annonce a été fermée dans la liste (elle reste dans le menu de l'icône).
+    pub dismissed_update: String,
     /// Langue de l'interface : "en", "fr" ou "es".
     pub language: String,
     /// 0 : comme Windows, 1 : clair, 2 : sombre.
@@ -69,6 +73,8 @@ impl Default for Settings {
             main_window: None,
             chat_window: None,
             seen_tray_hint: false,
+            check_updates: true,
+            dismissed_update: String::new(),
             language: "en".into(),
             theme: 0,
         }

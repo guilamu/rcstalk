@@ -4,11 +4,17 @@ RCSTalk has no server, no telemetry, no analytics and no ads. Its author receive
 
 ## What RCSTalk sends, and to whom
 
-RCSTalk communicates only with Google's servers, to sign you in, pair with your phone, and send and
-receive your messages and files. Google handles this data under its own
+RCSTalk communicates with Google's servers to sign you in, pair with your phone, and send and receive
+your messages and files. Google handles this data under its own
 [privacy policy](https://policies.google.com/privacy). The sign-in window uses Microsoft Edge
 WebView2, which is covered by
 [Microsoft's privacy statement](https://privacy.microsoft.com/privacystatement).
+
+From v0.1.5, RCSTalk also asks GitHub, shortly after it starts and then once a day, which version is
+the latest. GitHub sees your IP address and the name "RCSTalk", but no account, message or phone data.
+You can turn this off in Settings ("Check for updates"). GitHub's
+[privacy statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement)
+applies.
 
 If you click a link in a message, it opens in your default browser.
 

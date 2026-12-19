@@ -59,6 +59,7 @@ pub fn spawn(rx: UnboundedReceiver<Cmd>) {
             .enable_all()
             .build()
             .expect("runtime tokio");
+        rt.spawn(crate::updates::watch());
         rt.block_on(run(rx));
     });
 }
