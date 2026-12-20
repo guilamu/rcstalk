@@ -145,6 +145,10 @@ fn phone_end(c: &[(usize, char)], i: usize) -> Option<(usize, String)> {
             digits += 1;
             j += 1;
             last_digit = j;
+        } else if ch == '(' && value.starts_with('+') && digits > 0 && c.get(j + 1).is_some_and(|x| x.1 == '0') && c.get(j + 2).is_some_and(|x| x.1 == ')') {
+            // « +33 (0)1 23… » : le 0 entre parenthèses ne se compose pas depuis l'étranger.
+            j += 3;
+            last_digit = j;
         } else if ch == '(' && !open && j + 1 < c.len() && c[j + 1].1.is_ascii_digit() {
             open = true;
             j += 1;
@@ -310,7 +314,7 @@ mod tests {
         assert_eq!(f("Appelle-moi au 06 12 34 56 78 stp"), Some(("06 12 34 56 78".into(), "0612345678".into())));
         assert_eq!(f("Tél. : 06.12.34.56.78"), Some(("06.12.34.56.78".into(), "0612345678".into())));
         assert_eq!(f("Numéro +33 6 12 34 56 78, merci"), Some(("+33 6 12 34 56 78".into(), "+33612345678".into())));
-        assert_eq!(f("+33 (0)1 23 45 67 89"), Some(("+33 (0)1 23 45 67 89".into(), "+330123456789".into())));
+        assert_eq!(f("+33 (0)1 23 45 67 89"), Some(("+33 (0)1 23 45 67 89".into(), "+33123456789".into())));
         assert_eq!(f("(206) 555-0142 is my number"), Some(("(206) 555-0142".into(), "2065550142".into())));
         assert_eq!(f("Contact : 0612345678"), Some(("0612345678".into(), "0612345678".into())));
         for s in [

@@ -2,7 +2,7 @@
 
 **A native, lightweight portable Windows client for your phone's SMS and RCS, in small windows inspired by Google Talk.**
 
-**Current version: v0.1.5** · [Download for Windows](https://github.com/guilamu/rcstalk/releases/latest) (portable .exe)
+**Current version: v0.1.11** · [Download for Windows](https://github.com/guilamu/rcstalk/releases/latest) (portable .exe)
 
 ![RCSTalk: conversation list, a conversation, a separate group window, a new conversation and an alert](captures/rcstalk.png)
 
@@ -43,7 +43,8 @@ and RCS:
 - Day separators and message times, sender names in groups, and selectable text.
   Older messages load on demand.
 - **Images** are shown as thumbnails. **Files** can be opened or saved. **Links** are
-  clickable. You can **send files** with the paper clip or paste an image with Ctrl+V.
+  clickable. You can **send files** with the paper clip or paste an image with Ctrl+V
+  (a preview asks you to confirm before it is sent).
 - **New conversation**: search your phone's contacts by name or number.
 - **Alerts** for new messages in the corner of the screen, with a reply box. They also
   play a sound and flash the taskbar, and each of these can be turned off.
@@ -105,7 +106,7 @@ Since v0.1.3, GitHub Actions builds each release from the source in this reposit
 your download is one of those builds, use the [GitHub CLI](https://cli.github.com):
 
 ```
-gh attestation verify rcstalk-0.1.5-windows-x64.zip --repo guilamu/rcstalk
+gh attestation verify rcstalk-0.1.11-windows-x64.zip --repo guilamu/rcstalk
 ```
 
 RCSTalk keeps its settings, encrypted session and session log in `%APPDATA%\RCSTalk`, and
@@ -130,6 +131,33 @@ rcstalk --demo [--dark] [--no-taskbar] [--shots <folder>]
 ```
 
 ## Changelog
+
+### 0.1.11 (2026-12-20)
+
+**Added**
+
+- Pasting an image with Ctrl+V no longer sends it right away: a preview appears above the message
+  field, with Send and Cancel.
+- Copying a one-time code from the alert also marks the message as read (on the phone too) and
+  closes the alert.
+
+**Fixed**
+
+- A conversation read while the connection was down was never marked as read on the phone.
+- When two messages failed to send in a row, the second one was lost. Failed text now goes back
+  into the message field, before anything already typed.
+- After unpairing, a late answer from the old phone could bring back one of its conversations.
+- If a conversation could not be loaded, it stayed empty with no explanation; the error now shows
+  in the conversation.
+- Messages kept in memory (0.1.8) grew without limit and kept messages deleted on the phone.
+- A web link following a false start ("www." alone) was not clickable.
+- "+33 (0)1 23 45 67 89" was copied as +330123456789; it is now +33123456789.
+- Portrait photos could appear sideways (EXIF orientation is now applied).
+- An image announcing huge dimensions is refused before decoding, instead of filling memory.
+- Attachments named after a reserved Windows name (CON, NUL, COM1…) are renamed.
+- Copies of opened attachments are also deleted when quitting and when unpairing, not only at
+  startup.
+- A conversation window closed while minimized reopened tiny.
 
 ### 0.1.10 (2026-12-20)
 
@@ -269,7 +297,7 @@ Releases are not signed yet. The plan is to apply for free code signing provided
 
 ## Status and disclaimer
 
-RCSTalk is an early, personal project (v0.1.5). It relies on an unofficial,
+RCSTalk is an early, personal project (v0.1.11). It relies on an unofficial,
 reverse-engineered protocol that Google may change at any time. It is **not affiliated
 with or endorsed by Google**. Google Talk, Google Messages and Android are trademarks
 of Google LLC. Use at your own risk.

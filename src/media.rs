@@ -22,7 +22,22 @@ pub struct Thumbnail {
 /// d'échelle de l'écran) : le rendu logiciel de Slint n'a plus à la redimensionner (il le
 /// fait sans lissage). Appelé hors du fil de l'interface.
 pub fn thumbnail(bytes: &[u8], scale: f32) -> Option<Thumbnail> {
-    let img = image::load_from_memory(bytes).ok()?;
+    use image::ImageDecoder;
+    // Une image piégée peut annoncer 100 000 × 100 000 pixels pour quelques Ko : refusée
+    // avant d'allouer. Les photos de téléphone (jusqu'à 200 Mpx) restent en dessous.
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(16_384);
+    limits.max_image_height = Some(16_384);
+    limits.max_alloc = Some(512 << 20);
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?;
+    reader.limits(limits);
+    let mut decoder = reader.into_decoder().ok()?;
+    // Photo prise en portrait : le téléphone la range couchée avec une étiquette EXIF.
+    let orientation = decoder.orientation().ok();
+    let mut img = image::DynamicImage::from_decoder(decoder).ok()?;
+    if let Some(o) = orientation {
+        img.apply_orientation(o);
+    }
     let (w, h) = display_size(img.width() as f32, img.height() as f32);
     let scale = if scale.is_finite() && scale > 0.0 { scale.min(4.0) } else { 1.0 };
     let (pw, ph) = (((w * scale).round() as u32).max(1), ((h * scale).round() as u32).max(1));
@@ -129,6 +144,15 @@ pub fn safe_file_name(name: &str, mime: &str) -> String {
     if clean.is_empty() {
         clean = "piece-jointe".into();
     }
+    // Noms réservés de Windows (« CON.jpg » ne désigne pas un fichier).
+    let upper = clean.to_ascii_uppercase();
+    let reserved = matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (upper.len() == 4
+            && (upper.starts_with("COM") || upper.starts_with("LPT"))
+            && upper.as_bytes()[3].is_ascii_digit());
+    if reserved {
+        clean.insert(0, '_');
+    }
     format!("{clean}.{}", ext_for_mime(mime))
 }
 
@@ -137,8 +161,8 @@ pub fn temp_dir() -> PathBuf {
     std::env::temp_dir().join("RCSTalk")
 }
 
-/// Efface les copies ouvertes lors des lancements précédents. À appeler au démarrage, une
-/// fois seul : un fichier encore ouvert et verrouillé est laissé pour la fois suivante.
+/// Efface les copies de fichiers ouverts : au démarrage, en quittant et à la dissociation.
+/// Un fichier encore ouvert et verrouillé est laissé pour la fois suivante.
 pub fn clear_temp_files() {
     clear_files(&temp_dir());
 }
@@ -179,6 +203,18 @@ pub fn copy_text(text: &str) {
     if let Ok(mut cb) = arboard::Clipboard::new() {
         let _ = cb.set_text(text.to_string());
     }
+}
+
+/// Petit aperçu (128 pixels au plus de côté) d'une image RGBA, pour la confirmation avant
+/// envoi.
+pub fn preview(w: usize, h: usize, rgba: &[u8]) -> slint::Image {
+    let Some(img) = image::RgbaImage::from_raw(w as u32, h as u32, rgba.to_vec()) else {
+        return slint::Image::default();
+    };
+    let scale = (128.0 / w.max(h).max(1) as f32).min(1.0);
+    let (pw, ph) = (((w as f32 * scale).round() as u32).max(1), ((h as f32 * scale).round() as u32).max(1));
+    let small = image::imageops::thumbnail(&img, pw, ph);
+    slint::Image::from_rgba8(SharedPixelBuffer::clone_from_slice(small.as_raw(), pw, ph))
 }
 
 /// Image du presse-papiers, en RGBA : (largeur, hauteur, pixels).
@@ -325,14 +361,30 @@ fn escape_into(out: &mut String, s: &str) {
     }
 }
 
-/// Première adresse http(s) ou www. du texte : (début, fin) en octets.
+/// Première adresse http(s) ou www. du texte : (début, fin) en octets. Un faux départ
+/// (« www. » seul, « http:// » collé à un mot) n'empêche pas de trouver la suivante.
 fn find_url(s: &str) -> Option<(usize, usize)> {
     let lower = s.to_ascii_lowercase();
-    let start = ["https://", "http://", "www."]
-        .iter()
-        .filter_map(|p| lower.find(p))
-        .filter(|&i| i == 0 || !s[..i].ends_with(|c: char| c.is_alphanumeric()))
-        .min()?;
+    let mut from = 0;
+    while from < s.len() {
+        let start = ["https://", "http://", "www."]
+            .iter()
+            .filter_map(|p| lower[from..].find(p).map(|i| from + i))
+            .min()?;
+        if let Some(found) = url_at(s, start) {
+            return Some(found);
+        }
+        // Au caractère suivant (les adresses ne commencent que par de l'ASCII).
+        from = start + 1;
+    }
+    None
+}
+
+/// L'adresse qui commence à `start`, si elle est valable.
+fn url_at(s: &str, start: usize) -> Option<(usize, usize)> {
+    if start > 0 && s[..start].ends_with(|c: char| c.is_alphanumeric()) {
+        return None;
+    }
     let tail = &s[start..];
     let mut end = tail
         .find(|c: char| c.is_whitespace() || "<>\"".contains(c))
@@ -381,6 +433,13 @@ mod tests {
         assert_eq!(&rest[s2..e2], "www.test.org");
         assert!(find_url("rien ici").is_none());
         assert!(find_url("xhttp://a.b").is_none());
+        // Faux départ, puis une vraie adresse.
+        let t = "voir www. puis https://exemple.fr/x et xwww.a.fr";
+        let (s3, e3) = find_url(t).unwrap();
+        assert_eq!(&t[s3..e3], "https://exemple.fr/x");
+        let t = "info@www.test puis www.exemple.fr";
+        let (s4, e4) = find_url(t).unwrap();
+        assert_eq!(&t[s4..e4], "www.exemple.fr");
         assert_eq!(web_url("www.a.fr").as_deref(), Some("https://www.a.fr"));
         assert!(web_url("file:///c:/x").is_none());
         assert!(web_url("javascript:alert(1)").is_none());
@@ -391,6 +450,9 @@ mod tests {
         assert_eq!(safe_file_name("..\\..\\evil.exe", "image/jpeg"), "evil.jpg");
         assert_eq!(safe_file_name("", "application/pdf"), "piece-jointe.pdf");
         assert_eq!(safe_file_name("a:b*c.png", "image/png"), "abc.png");
+        assert_eq!(safe_file_name("CON.jpg", "image/jpeg"), "_CON.jpg");
+        assert_eq!(safe_file_name("lpt1", "application/pdf"), "_lpt1.pdf");
+        assert_eq!(safe_file_name("console", "image/png"), "console.png");
         assert!(!can_open("application/x-msdownload"));
         assert!(can_open("image/png"));
     }

@@ -158,5 +158,7 @@
   {"en":"Copied","fr":"Copié","es":"Copiado"},
   {"en":"Always on top","fr":"Toujours au premier plan","es":"Siempre en primer plano"},
   {"en":"Copy","fr":"Copier","es":"Copiar"},
-  {"en":"Copied: {}","fr":"Copié : {}","es":"Copiado: {}"}
+  {"en":"Copied: {}","fr":"Copié : {}","es":"Copiado: {}"},
+  {"en":"Pasted image · {} × {}","fr":"Image collée · {} × {}","es":"Imagen pegada · {} × {}"},
+  {"en":"the image is too large to send.","fr":"l'image est trop grande pour être envoyée.","es":"la imagen es demasiado grande para enviarla."}
 ]

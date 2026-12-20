@@ -645,6 +645,7 @@ type SendQueue = tokio::sync::mpsc::UnboundedSender<(Conversation, String)>;
 /// Une seule tâche envoie, dans l'ordre où les messages ont été tapés.
 fn spawn_sender(client: Client) -> SendQueue {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(Conversation, String)>();
+    let session = generation();
     tokio::spawn(async move {
         while let Some((conv, text)) = rx.recv().await {
             let err = match client.send_message(OutgoingMessage::new(&conv, text.clone())).await {
@@ -653,7 +654,7 @@ fn spawn_sender(client: Client) -> SendQueue {
                 Err(e) => crate::i18n::trf("Sending failed: {}", &[&e]),
             };
             let id = conv.id.clone();
-            ui::post(move |s| s.send_failed(&id, text, &err));
+            post_gen(session, move |s| s.send_failed(&id, text, &err));
         }
     });
     tx
@@ -684,16 +685,27 @@ fn handle_event(client: &Client, ev: Event) {
     }
 }
 
+/// Comme `ui::post`, mais rien ne se passe si le téléphone a été dissocié (ou un autre
+/// associé) depuis la demande : une réponse tardive ne ramène rien de l'ancien téléphone.
+fn post_gen(session: u64, f: impl FnOnce(&mut ui::State) + Send + 'static) {
+    ui::post(move |s| {
+        if generation() == session {
+            f(s);
+        }
+    });
+}
+
 fn handle_cmd(client: &Client, send_tx: &SendQueue, cmd: Cmd) {
     let c = client.clone();
+    let session = generation();
     match cmd {
         Cmd::LoadMessages(id) => {
             tokio::spawn(async move {
                 match c.list_messages(&id, MESSAGES_PAGE, None).await {
-                    Ok(page) => ui::post(move |s| s.messages_loaded(&id, page.messages, page.next)),
+                    Ok(page) => post_gen(session, move |s| s.messages_loaded(&id, page.messages, page.next)),
                     Err(e) => {
                         let msg = crate::i18n::trf("Messages could not be loaded: {}", &[&e]);
-                        ui::post(move |s| s.set_footer(&msg));
+                        post_gen(session, move |s| s.messages_failed(&id, &msg));
                     }
                 }
             });
@@ -701,7 +713,7 @@ fn handle_cmd(client: &Client, send_tx: &SendQueue, cmd: Cmd) {
         Cmd::LoadOlder { conv_id, cursor } => {
             tokio::spawn(async move {
                 let result = c.list_messages(&conv_id, MESSAGES_PAGE, Some(&cursor)).await;
-                ui::post(move |s| match result {
+                post_gen(session, move |s| match result {
                     Ok(page) => s.older_loaded(&conv_id, page.messages, page.next, None),
                     Err(e) => {
                         let msg = crate::i18n::trf("Messages could not be loaded: {}", &[&e]);
@@ -715,7 +727,10 @@ fn handle_cmd(client: &Client, send_tx: &SendQueue, cmd: Cmd) {
         }
         Cmd::MarkRead { conv_id, msg_id } => {
             tokio::spawn(async move {
-                let _ = c.mark_read(&conv_id, &msg_id).await;
+                // Refusé : l'interface oublie qu'elle l'a demandé, pour redemander plus tard.
+                if c.mark_read(&conv_id, &msg_id).await.is_err() {
+                    post_gen(session, move |s| s.mark_read_failed(&conv_id, &msg_id));
+                }
             });
         }
         Cmd::LoadContacts => {
@@ -753,14 +768,14 @@ fn handle_cmd(client: &Client, send_tx: &SendQueue, cmd: Cmd) {
             tokio::spawn(async move {
                 match c.get_or_create_conversation(&[number.as_str()], None).await {
                     Ok(GetOrCreateOutcome::Conversation(conv)) => {
-                        ui::post(move |s| s.conversation_opened(*conv))
+                        post_gen(session, move |s| s.conversation_opened(*conv))
                     }
-                    Ok(GetOrCreateOutcome::NeedsRcsGroupConfirmation) => ui::post(|s| {
+                    Ok(GetOrCreateOutcome::NeedsRcsGroupConfirmation) => post_gen(session, |s| {
                         s.conversation_failed(crate::i18n::tr("The phone wants to create a group: not supported."))
                     }),
                     Err(e) => {
                         let msg = crate::i18n::trf("Could not open the conversation: {}", &[&e]);
-                        ui::post(move |s| s.conversation_failed(&msg));
+                        post_gen(session, move |s| s.conversation_failed(&msg));
                     }
                 }
             });
@@ -771,8 +786,8 @@ fn handle_cmd(client: &Client, send_tx: &SendQueue, cmd: Cmd) {
         Cmd::FetchImage { conv_id, msg_id, media, scale } => {
             tokio::spawn(async move {
                 match fetch_thumbnail(&c, &media, scale).await {
-                    Some(t) => ui::post(move |s| s.image_loaded(&conv_id, &msg_id, t)),
-                    None => ui::post(move |s| s.image_failed(&conv_id, &msg_id)),
+                    Some(t) => post_gen(session, move |s| s.image_loaded(&conv_id, &msg_id, t)),
+                    None => post_gen(session, move |s| s.image_failed(&conv_id, &msg_id)),
                 }
             });
         }
@@ -809,6 +824,9 @@ fn handle_cmd(client: &Client, send_tx: &SendQueue, cmd: Cmd) {
                     .ok()
                     .flatten();
                 let result = match png {
+                    Some(png) if png.len() as u64 > media::SEND_MAX_BYTES => {
+                        Err(crate::i18n::tr("the image is too large to send.").to_string())
+                    }
                     Some(png) => send_file(&c, &conv, png, "image.png", "image/png").await,
                     None => Err(crate::i18n::tr("the pasted image could not be read.").to_string()),
                 };

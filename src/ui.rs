@@ -27,6 +27,8 @@ const TYPING_TIMEOUT: Duration = Duration::from_secs(15);
 const TRAY_RECENT: usize = 6;
 /// Conversations dont les derniers messages restent en mémoire (texte seulement).
 const MSG_CACHE_MAX: usize = 40;
+/// Messages gardés en mémoire par conversation, au plus (les plus récents).
+const MSG_CACHE_PER_CONV: usize = 100;
 
 /// Derniers messages d'une conversation, gardés en mémoire : elle se rouvre aussitôt, puis
 /// le téléphone met la vue à jour.
@@ -110,6 +112,8 @@ struct Chat {
     /// Vignette demandée, par message : clé (média, aperçu) de la demande. Une clé qui
     /// change (MMS enfin reçu par le téléphone) fait redemander.
     requested: HashMap<String, String>,
+    /// Image collée en attente de confirmation : (largeur, hauteur, pixels RGBA).
+    pending: Option<(usize, usize, Vec<u8>)>,
 }
 
 impl Chat {
@@ -128,6 +132,26 @@ impl Chat {
             images: HashMap::new(),
             img_max: f32::INFINITY,
             requested: HashMap::new(),
+            pending: None,
+        }
+    }
+    /// Aperçu de l'image collée en attente (`None` : plus d'aperçu).
+    fn set_pending_view(&self, main: &MainWindow, v: Option<(Image, String)>) {
+        let (has, img, label) = match v {
+            Some((i, l)) => (true, i, l),
+            None => (false, Image::default(), String::new()),
+        };
+        match &self.view {
+            View::Window(w) => {
+                w.set_pending_image(img);
+                w.set_pending_label(label.into());
+                w.set_has_pending(has);
+            }
+            View::Main => {
+                main.set_chat_pending_image(img);
+                main.set_chat_pending_label(label.into());
+                main.set_chat_has_pending(has);
+            }
         }
     }
     fn set_info(&self, main: &MainWindow, v: &str) {
@@ -262,6 +286,8 @@ pub struct State {
     tray: Option<Tray>,
     alert: Option<AlertWindow>,
     alert_conv: Option<String>,
+    /// Message montré par l'alerte (pour le marquer lu quand on en copie le code).
+    alert_msg: Option<String>,
     /// Messages qui ont déjà déclenché une alerte.
     notified: HashSet<String>,
     /// « écrit… » : relevé toutes les 5 s, seulement tant que quelqu'un écrit.
@@ -384,6 +410,20 @@ pub fn init(main: &MainWindow, cmd: UnboundedSender<Cmd>, settings: Settings) {
             }
         });
     });
+    main.on_chat_send_pending(|| {
+        with(|s| {
+            if let Some(c) = s.inline.clone() {
+                s.send_pending(&c);
+            }
+        });
+    });
+    main.on_chat_cancel_pending(|| {
+        with(|s| {
+            if let Some(c) = s.inline.clone() {
+                s.cancel_pending(&c);
+            }
+        });
+    });
     main.on_chat_paste_image(|| {
         with(|s| s.inline.clone().is_some_and(|c| s.paste_image(&c))).unwrap_or(false)
     });
@@ -493,6 +533,7 @@ pub fn init(main: &MainWindow, cmd: UnboundedSender<Cmd>, settings: Settings) {
             tray,
             alert: None,
             alert_conv: None,
+            alert_msg: None,
             notified: HashSet::new(),
             typing_timer: slint::Timer::default(),
             alert_timer: slint::Timer::default(),
@@ -629,10 +670,12 @@ impl State {
 
     fn quit(&mut self) {
         self.save_main_geometry();
+        media::clear_temp_files();
         // Les fenêtres épinglées encore ouvertes gardent leur place (et se rouvriront).
         for (id, chat) in &self.chats {
             if let View::Window(w) = &chat.view
                 && w.window().is_visible()
+                && !w.window().is_minimized()
                 && let Some(p) = self.settings.pinned_chats.get_mut(id)
             {
                 p.geometry = geometry_of(w.window());
@@ -650,6 +693,8 @@ impl State {
         self.connected = state == "ready";
         if state == "ready" {
             self.live.clear();
+            // Demandes de lecture faites avant la coupure : peut-être perdues, on les refera.
+            self.read_sent.clear();
         }
         // (Re)connexion avec une liste déjà affichée : on la garde, l'état passe en bas.
         if matches!(state, "connecting" | "error") && self.main.get_state() == "ready" && !self.convs.is_empty() {
@@ -678,6 +723,8 @@ impl State {
         self.reopen.clear();
         self.msg_cache.clear();
         self.cache_order.clear();
+        // Copies de pièces jointes de l'ancien téléphone.
+        media::clear_temp_files();
         if !self.settings.pinned_chats.is_empty() {
             self.settings.pinned_chats.clear();
             self.settings.save();
@@ -958,7 +1005,8 @@ impl State {
                 w.window().set_size(PhysicalSize::new(g.width, g.height));
             }
             None => {
-                if let Some(g) = self.settings.chat_window {
+                // (Une taille minuscule gardée par une version précédente est ignorée.)
+                if let Some(g) = self.settings.chat_window.filter(|g| g.width >= 200 && g.height >= 150) {
                     w.window().set_size(PhysicalSize::new(g.width, g.height));
                 }
             }
@@ -997,6 +1045,14 @@ impl State {
         let conv_id = conv.id.clone();
         w.on_paste_image(move || with(|s| s.paste_image(&conv_id)).unwrap_or(false));
         let conv_id = conv.id.clone();
+        w.on_send_pending(move || {
+            with(|s| s.send_pending(&conv_id));
+        });
+        let conv_id = conv.id.clone();
+        w.on_cancel_pending(move || {
+            with(|s| s.cancel_pending(&conv_id));
+        });
+        let conv_id = conv.id.clone();
         w.on_image_width(move |px| {
             let conv_id = conv_id.clone();
             post(move |s| s.image_width(&conv_id, px));
@@ -1013,18 +1069,22 @@ impl State {
         let conv_id = conv.id.clone();
         w.window().on_close_requested(move || {
             if let Some(w) = weak.upgrade() {
-                let geometry = geometry_of(w.window());
+                // Réduite, sa taille est celle d'un bouton de la barre des tâches : pas gardée.
+                let geometry = (!w.window().is_minimized()).then(|| geometry_of(w.window()));
                 let conv_id = conv_id.clone();
                 with(|s| {
-                    match s.settings.pinned_chats.get_mut(&conv_id) {
+                    match (s.settings.pinned_chats.get_mut(&conv_id), geometry) {
                         // Épinglée : sa place à elle, et elle ne se rouvrira pas toute seule.
-                        Some(p) => {
-                            p.geometry = geometry;
+                        (Some(p), g) => {
+                            if let Some(g) = g {
+                                p.geometry = g;
+                            }
                             p.open = false;
                         }
-                        None => {
-                            s.settings.chat_window = Some(Geometry { x: 0, y: 0, ..geometry });
+                        (None, Some(g)) => {
+                            s.settings.chat_window = Some(Geometry { x: 0, y: 0, ..g });
                         }
+                        (None, None) => {}
                     }
                     s.settings.save();
                     s.release_later(&conv_id);
@@ -1061,6 +1121,8 @@ impl State {
         m.set_chat_has_older(false);
         m.set_chat_loading_older(false);
         m.set_chat_settled(false);
+        m.set_chat_has_pending(false);
+        m.set_chat_pending_image(Image::default());
         self.chats.insert(id.clone(), Chat::new(View::Main, conv, model));
         self.show_main();
         self.fill_from_cache(&id);
@@ -1122,6 +1184,13 @@ impl State {
     }
 
     /// Envoi refusé : le texte revient dans le champ (s'il est vide) et l'erreur s'affiche.
+    /// Le téléphone a refusé le marquage « lu » : il sera redemandé à la prochaine occasion.
+    pub fn mark_read_failed(&mut self, conv_id: &str, msg_id: &str) {
+        if self.read_sent.get(conv_id).is_some_and(|m| m == msg_id) {
+            self.read_sent.remove(conv_id);
+        }
+    }
+
     pub fn send_failed(&mut self, conv_id: &str, text: String, error: &str) {
         if !self.chats.contains_key(conv_id) {
             if let Some(conv) = self.convs.iter().find(|c| c.id == conv_id).cloned() {
@@ -1132,8 +1201,13 @@ impl State {
             self.set_footer(error);
             return;
         };
-        if chat.draft(&self.main).is_empty() {
+        // Le texte refusé revient dans le champ, devant ce qui y est déjà (deux échecs de
+        // suite, ou un nouveau message commencé) : rien n'est perdu.
+        let draft = chat.draft(&self.main);
+        if draft.is_empty() {
             chat.set_draft(&self.main, &text);
+        } else if !draft.contains(text.as_str()) {
+            chat.set_draft(&self.main, &format!("{text} {draft}"));
         }
         chat.set_error(&self.main, error);
         match &chat.view {
@@ -1178,6 +1252,17 @@ impl State {
         scroll_later(chat, &self.main);
     }
 
+    /// Chargement impossible : l'erreur s'affiche dans la conversation, qui ne reste pas
+    /// cachée (elle attendait de défiler en bas).
+    pub fn messages_failed(&mut self, conv_id: &str, error: &str) {
+        let Some(chat) = self.chats.get(conv_id) else {
+            self.set_footer(error);
+            return;
+        };
+        chat.set_error(&self.main, error);
+        scroll_later(chat, &self.main);
+    }
+
     /// Page chargée à l'avance : gardée en mémoire, ou affichée si la conversation s'est
     /// ouverte entre-temps sans rien en mémoire.
     pub fn messages_prefetched(&mut self, conv_id: &str, msgs: Vec<Message>, older: Option<Cursor>) {
@@ -1189,21 +1274,47 @@ impl State {
     }
 
     pub fn messages_loaded(&mut self, conv_id: &str, msgs: Vec<Message>, older: Option<Cursor>) {
-        // Vue remplie depuis la mémoire : seulement les messages nouveaux ou modifiés.
-        let changed: Option<Vec<Message>> = match (self.chats.get(conv_id), self.msg_cache.get(conv_id)) {
+        // Vue remplie depuis la mémoire : seulement les messages nouveaux ou modifiés, et
+        // ceux de la mémoire que le téléphone n'a plus (supprimés) disparaissent.
+        let diff: Option<(Vec<Message>, Vec<String>)> = match (self.chats.get(conv_id), self.msg_cache.get(conv_id)) {
             (Some(chat), Some(page)) if chat.from_cache => {
-                Some(msgs.iter().filter(|m| !page.msgs.contains(m)).cloned().collect())
+                let changed = msgs.iter().filter(|m| !page.msgs.contains(m)).cloned().collect();
+                // Seulement dans l'intervalle couvert par la page reçue (ou tout, si elle va
+                // jusqu'au début de la conversation).
+                let since = if older.is_none() {
+                    i64::MIN
+                } else {
+                    msgs.iter().map(|m| m.timestamp.as_micros()).min().unwrap_or(i64::MAX)
+                };
+                let removed = page
+                    .msgs
+                    .iter()
+                    .filter(|c| c.timestamp.as_micros() >= since && !msgs.iter().any(|m| m.id == c.id))
+                    .map(|c| c.id.clone())
+                    .collect();
+                Some((changed, removed))
             }
             _ => None,
         };
         self.cache_page(conv_id, &msgs, &older);
-        if let Some(changed) = changed {
+        if let Some((changed, removed)) = diff {
             let Some(chat) = self.chats.get_mut(conv_id) else { return };
             let scale = chat.window(&self.main).scale_factor();
+            for id in &removed {
+                if let Some(i) = chat.keys.iter().position(|(_, k)| k == id) {
+                    chat.keys.remove(i);
+                    chat.model.remove(i);
+                    label_rows(chat, i.saturating_sub(1)..i + 1);
+                }
+            }
             let mut at_end = false;
             for m in &changed {
                 at_end |= upsert_in_chat(chat, m, &self.cmd, scale);
             }
+            // La vue suit désormais le téléphone : curseur à jour, plus de comparaison.
+            chat.from_cache = false;
+            chat.older = older;
+            chat.show_older(&self.main);
             if at_end {
                 scroll_later(chat, &self.main);
             }
@@ -1261,6 +1372,10 @@ impl State {
     /// Conversation non lue et regardée (fenêtre au premier plan) : lue sur le téléphone,
     /// jusqu'à son message le plus récent. Appelé par la minuterie.
     fn mark_read_looked_at(&mut self) {
+        // Hors connexion, la demande serait perdue alors que `read_sent` la croirait faite.
+        if !self.connected {
+            return;
+        }
         for (id, chat) in &self.chats {
             let unread = self.convs.iter().any(|c| c.id == *id && c.unread);
             if !unread || !chat.looked_at(&self.main) {
@@ -1306,6 +1421,15 @@ impl State {
             match page.msgs.iter_mut().find(|x| x.id == m.id) {
                 Some(x) => *x = m.clone(),
                 None => page.msgs.push(m.clone()),
+            }
+            // Bornée : les plus anciens sortent, le curseur repart du plus ancien gardé.
+            if page.msgs.len() > MSG_CACHE_PER_CONV {
+                page.msgs.sort_by_key(|x| x.timestamp.as_micros());
+                page.msgs.drain(..page.msgs.len() - MSG_CACHE_PER_CONV);
+                page.older = page.msgs.first().map(|x| Cursor {
+                    last_id: x.id.clone(),
+                    timestamp: x.timestamp.as_micros(),
+                });
             }
         }
         let mut looked_at = false;
@@ -1414,12 +1538,26 @@ impl State {
             return false;
         }
         let Some((width, height, rgba)) = media::clipboard_image() else { return false };
+        let Some(chat) = self.chats.get_mut(conv_id) else { return false };
+        // Rien ne part tout de suite : un Ctrl+V de trop enverrait une capture d'écran.
+        let preview = media::preview(width, height, &rgba);
+        chat.pending = Some((width, height, rgba));
+        chat.set_error(&self.main, "");
+        let label = crate::i18n::trf("Pasted image · {} × {}", &[&width, &height]);
+        chat.set_pending_view(&self.main, Some((preview, label)));
+        true
+    }
+
+    /// « Envoyer » sous l'aperçu de l'image collée.
+    fn send_pending(&mut self, conv_id: &str) {
         let connected = self.connected;
-        let Some(chat) = self.chats.get(conv_id) else { return false };
+        let Some(chat) = self.chats.get_mut(conv_id) else { return };
         if !connected {
             chat.set_error(&self.main, crate::i18n::tr("Not connected to the phone: message not sent."));
-            return true;
+            return;
         }
+        let Some((width, height, rgba)) = chat.pending.take() else { return };
+        chat.set_pending_view(&self.main, None);
         chat.set_error(&self.main, "");
         let _ = self.cmd.send(Cmd::SendImage {
             conv: Box::new(chat.conv.clone()),
@@ -1427,7 +1565,13 @@ impl State {
             height,
             rgba,
         });
-        true
+    }
+
+    /// « Annuler » : l'image collée est oubliée.
+    fn cancel_pending(&mut self, conv_id: &str) {
+        let Some(chat) = self.chats.get_mut(conv_id) else { return };
+        chat.pending = None;
+        chat.set_pending_view(&self.main, None);
     }
 
     /// Texte discret sous la conversation (envoi d'un fichier en cours) ; vide : effacé.
@@ -1664,6 +1808,10 @@ impl State {
         let can_reply = conv.is_some_and(|c| !c.read_only);
         let code = if m.is_ours() { None } else { crate::codes::find_code(&m.text()) };
         self.show_alert(Some(m.conversation_id.clone()), &name, &text, can_reply, code.as_deref().unwrap_or(""));
+        // (L'alerte a pu être gardée pour une réponse en cours dans une autre conversation.)
+        if self.alert_conv.as_deref() == Some(m.conversation_id.as_str()) {
+            self.alert_msg = Some(m.id.clone());
+        }
     }
 
     fn show_alert(&mut self, conv_id: Option<String>, name: &str, text: &str, can_reply: bool, code: &str) {
@@ -1686,7 +1834,10 @@ impl State {
             a.on_reply(|t| {
                 with(|s| s.alert_reply(t.trim()));
             });
-            a.on_copy_code(|c| media::copy_text(c.as_str()));
+            a.on_copy_code(|c| {
+                media::copy_text(c.as_str());
+                with(|s| s.alert_code_copied());
+            });
             self.alert = Some(a);
         }
         let Some(a) = self.alert.as_ref().map(|a| a.clone_strong()) else { return };
@@ -1698,6 +1849,7 @@ impl State {
         a.set_can_reply(can_reply);
         a.set_code(code.into());
         self.alert_conv = conv_id;
+        self.alert_msg = None;
         self.arm_alert_timer(Duration::from_secs(self.settings.popup_seconds.clamp(3, 60) as u64));
 
         let previous = win::foreground();
@@ -1726,6 +1878,28 @@ impl State {
             right - size.width as i32 - margin,
             bottom - size.height as i32 - margin,
         ));
+    }
+
+    /// Code copié depuis l'alerte : on en a fini avec ce message. Il est marqué lu (sur le
+    /// téléphone aussi) et l'alerte se ferme, après avoir montré « Copié » un instant.
+    fn alert_code_copied(&mut self) {
+        let (Some(conv_id), Some(msg_id)) = (self.alert_conv.clone(), self.alert_msg.clone()) else { return };
+        if self.connected {
+            self.read_sent.insert(conv_id.clone(), msg_id.clone());
+            let _ = self.cmd.send(Cmd::MarkRead { conv_id: conv_id.clone(), msg_id: msg_id.clone() });
+            if let Some(c) = self.convs.iter_mut().find(|c| c.id == conv_id) {
+                c.unread = false;
+            }
+            self.refresh_list();
+        }
+        slint::Timer::single_shot(Duration::from_millis(700), move || {
+            with(|s| {
+                // Une autre alerte a pu arriver entre-temps : celle-là reste.
+                if s.alert_msg.as_deref() == Some(msg_id.as_str()) {
+                    s.hide_alert();
+                }
+            });
+        });
     }
 
     fn hide_alert(&mut self) {
