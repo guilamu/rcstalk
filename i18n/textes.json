@@ -170,5 +170,8 @@
   {"en":"No match in the loaded messages","fr":"Aucun résultat dans les messages chargés","es":"Ningún resultado en los mensajes cargados"},
   {"en":"No match","fr":"Aucun résultat","es":"Ningún resultado"},
   {"en":"{} of {}","fr":"{} sur {}","es":"{} de {}"},
-  {"en":"{} matches","fr":"{} résultats","es":"{} resultados"}
+  {"en":"{} matches","fr":"{} résultats","es":"{} resultados"},
+  {"en":"Read","fr":"Lu","es":"Leído"},
+  {"en":"Delivered","fr":"Distribué","es":"Entregado"},
+  {"en":"Sent","fr":"Envoyé","es":"Enviado"}
 ]

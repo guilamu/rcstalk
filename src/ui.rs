@@ -7,7 +7,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use chrono::{Local, TimeZone};
-use gmessages_proto::{Contact, Conversation, Cursor, Folder, Media, MediaAvailability, Message, Timestamp};
+use gmessages_proto::{Contact, Conversation, Cursor, Folder, Media, MediaAvailability, Message, MessageStatus, Timestamp};
 use slint::{ComponentHandle, Image, Model, ModelRc, PhysicalPosition, PhysicalSize, VecModel};
 use tokio::sync::mpsc::UnboundedSender;
 use tray_icon::menu::MenuEvent;
@@ -2770,6 +2770,21 @@ fn scroll_later(chat: &Chat, main: &MainWindow) {
     }
 }
 
+/// Coches d'un de nos messages : envoyé, distribué ou lu (rien tant qu'il part ou s'il a
+/// échoué). Le « lu » n'arrive que si le destinataire a laissé les confirmations de lecture
+/// (RCS) ; en SMS, la distribution dépend de l'opérateur.
+fn receipt(m: &Message) -> &'static str {
+    if !m.is_ours() {
+        return "";
+    }
+    match m.status {
+        MessageStatus::READ => "read",
+        MessageStatus::DELIVERED => "delivered",
+        MessageStatus::SENT | MessageStatus::NOT_DELIVERED_YET => "sent",
+        _ => "",
+    }
+}
+
 /// Minuscules sans accents, pour chercher « lena » dans « Léna ».
 fn fold(s: &str) -> String {
     s.to_lowercase()
@@ -2859,6 +2874,7 @@ fn msg_item(m: &Message, conv: &Conversation) -> MsgItem {
         code: code.unwrap_or_default().into(),
         hit: false,
         current: false,
+        receipt: receipt(m).into(),
     }
 }
 

@@ -41,6 +41,9 @@ export struct MsgItem {
     // actuellement montré.
     hit: bool,
     current: bool,
+    // Nos messages : "sent" (une coche), "delivered" (deux coches), "read" (deux coches
+    // claires), "" (rien : en cours, échec, ou message reçu).
+    receipt: string,
 }
 
 export struct ContactItem {
@@ -843,6 +846,18 @@ component ChatPane inherits Rectangle {
                             }
                             if m.time != "": Muted {
                                 text: m.time;
+                            }
+                            // Envoyé : une coche ; distribué : deux ; lu : deux, claires.
+                            if m.time != "" && m.receipt != "": VerticalLayout {
+                                alignment: center;
+                                Image {
+                                    source: m.receipt == "sent" ? @image-url("icons/check.svg") : @image-url("icons/done-all.svg");
+                                    width: 15px;
+                                    height: 15px;
+                                    colorize: m.receipt == "read" ? Palette.foreground : Theme.muted;
+                                    accessible-role: image;
+                                    accessible-label: m.receipt == "read" ? @tr("Read") : m.receipt == "delivered" ? @tr("Delivered") : @tr("Sent");
+                                }
                             }
                         }
                     }
