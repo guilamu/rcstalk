@@ -131,6 +131,14 @@ rcstalk --demo [--dark] [--no-taskbar] [--shots <folder>]
 
 ## Changelog
 
+### 0.1.10 (2026-12-20)
+
+**Fixed**
+
+- A conversation opened once in a separate window (right-click) kept opening in a window for
+  ten minutes after that window was closed. It now goes back to the main window, draft
+  included. Pinned conversations still reopen in their own window, as intended.
+
 ### 0.1.9 (2026-12-20)
 
 **Fixed**

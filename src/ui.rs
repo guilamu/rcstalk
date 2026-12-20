@@ -810,6 +810,24 @@ impl State {
     // ------------------------------------------------------------ conversations
 
     pub fn open_chat(&mut self, id: &str) {
+        // Fenêtre à part (clic droit) déjà fermée, ni épinglée ni en mode « une fenêtre par
+        // conversation » : la conversation revient dans la fenêtre principale, brouillon
+        // compris. La sortir de la liste ne vaut que pour cette fois.
+        if let Some(chat) = self.chats.get(id)
+            && let View::Window(w) = &chat.view
+            && !w.window().is_visible()
+            && !self.settings.conversations_in_windows
+            && !self.settings.pinned_chats.contains_key(id)
+        {
+            let draft = w.get_draft().to_string();
+            let conv = chat.conv.clone();
+            if !draft.is_empty() {
+                self.drafts.insert(id.to_string(), draft);
+            }
+            self.chats.remove(id);
+            self.open_inline(conv);
+            return;
+        }
         if let Some(chat) = self.chats.get(id) {
             match &chat.view {
                 View::Window(w) => {
