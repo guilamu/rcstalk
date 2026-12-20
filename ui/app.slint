@@ -37,6 +37,10 @@ export struct MsgItem {
     // qu'affiché, en deux groupes (« 426 980 »).
     code: string,
     code-shown: string,
+    // Recherche dans la conversation : le texte contient la recherche, et c'est le résultat
+    // actuellement montré.
+    hit: bool,
+    current: bool,
 }
 
 export struct ContactItem {
@@ -446,6 +450,12 @@ component ChatPane inherits Rectangle {
 
     // Envoi d'un fichier en cours, etc. (texte discret, pas une erreur).
     in property <string> info;
+    // Recherche dans la conversation (Ctrl+F ou la loupe) : texte, « 2 sur 5 », et le bouton
+    // qui remonte dans les messages plus anciens.
+    in-out property <bool> searching;
+    in-out property <string> search-text;
+    in property <string> search-status;
+    in property <bool> search-can-older;
     // Image collée (Ctrl+V) en attente : aperçu, avec Envoyer / Annuler.
     in property <bool> has-pending;
     in property <image> pending-image;
@@ -462,6 +472,11 @@ component ChatPane inherits Rectangle {
     callback copy-code(string);
     callback send-pending();
     callback cancel-pending();
+    callback search-changed(string);
+    // Vrai : vers les plus anciens (flèche du haut, Entrée) ; faux : vers les plus récents.
+    callback search-step(bool);
+    callback search-older();
+    callback search-close();
     // Ctrl+V : vrai si une image du presse-papiers a été prise (sinon collage normal).
     callback paste-image() -> bool;
     // Largeur maximale d'une image (elle suit celle de la fenêtre) : Rust refait les
@@ -490,6 +505,15 @@ component ChatPane inherits Rectangle {
         root.settled = true;
     }
 
+    function open-search() {
+        root.searching = true;
+    }
+    function close-search() {
+        root.searching = false;
+        root.search-text = "";
+        root.search-close();
+    }
+
     changed older-tick => {
         lv.content-y = max(min(0px, lv.visible-height - lv.content-height), min(0px, root.gap-to-end - lv.content-height));
     }
@@ -504,6 +528,18 @@ component ChatPane inherits Rectangle {
             HeaderTitle {
                 text: root.name;
             }
+            IconButton {
+                icon: @image-url("icons/search.svg");
+                active: root.searching;
+                label: @tr("Search in this conversation");
+                clicked => {
+                    if root.searching {
+                        root.close-search();
+                    } else {
+                        root.open-search();
+                    }
+                }
+            }
             if root.show-detach: IconButton {
                 icon: @image-url("icons/detach.svg");
                 label: @tr("Open in a separate window");
@@ -515,6 +551,74 @@ component ChatPane inherits Rectangle {
                 label: root.pinned ? @tr("Stop keeping on top") : @tr("Keep on top");
                 clicked => { root.pinned = !root.pinned; }
             }
+        }
+        if root.searching: VerticalLayout {
+            HorizontalLayout {
+                padding-left: 8px;
+                padding-right: 8px;
+                padding-top: 6px;
+                padding-bottom: 6px;
+                spacing: 4px;
+                FocusScope {
+                    horizontal-stretch: 1;
+                    focus-on-click: false;
+                    focus-on-tab-navigation: false;
+                    capture-key-pressed(e) => {
+                        if e.text == Key.Escape {
+                            root.close-search();
+                            return accept;
+                        }
+                        if e.text == Key.Return && e.modifiers.shift {
+                            root.search-step(false);
+                            return accept;
+                        }
+                        reject
+                    }
+                    HorizontalLayout {
+                        LineEdit {
+                            placeholder-text: @tr("Search in this conversation");
+                            text <=> root.search-text;
+                            edited(t) => { root.search-changed(t); }
+                            accepted => { root.search-step(true); }
+                            init => { self.focus(); }
+                        }
+                    }
+                }
+                IconButton {
+                    icon: @image-url("icons/up.svg");
+                    label: @tr("Previous match (older)");
+                    clicked => { root.search-step(true); }
+                }
+                IconButton {
+                    icon: @image-url("icons/down.svg");
+                    label: @tr("Next match (newer)");
+                    clicked => { root.search-step(false); }
+                }
+                IconButton {
+                    icon: @image-url("icons/close.svg");
+                    label: @tr("Close search");
+                    clicked => { root.close-search(); }
+                }
+            }
+            if root.search-status != "" || root.search-can-older: HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 8px;
+                padding-bottom: 6px;
+                spacing: 8px;
+                Text {
+                    text: root.search-status;
+                    font-size: 12px;
+                    color: Theme.muted;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                    overflow: elide;
+                }
+                if root.search-can-older: Button {
+                    text: @tr("Search older messages");
+                    clicked => { root.search-older(); }
+                }
+            }
+            Separator { }
         }
         // ScrollView plutôt que ListView : hauteur exacte des bulles, défilement fiable jusqu'en bas.
         lv := ScrollView {
@@ -539,6 +643,13 @@ component ChatPane inherits Rectangle {
                     }
                 }
                 for m in root.messages: VerticalLayout {
+                // Résultat de recherche montré : amené au tiers haut de la vue.
+                property <bool> is-current: m.current;
+                changed is-current => {
+                    if self.is-current {
+                        lv.content-y = max(min(0px, lv.visible-height - lv.content-height), min(0px, lv.visible-height / 3 - self.y));
+                    }
+                }
                 // Plus d'espace au-dessus qu'au-dessous : la date va avec les messages qui suivent.
                 if m.day != "": VerticalLayout {
                     padding-top: 14px;
@@ -672,6 +783,8 @@ component ChatPane inherits Rectangle {
                         if m.text != "": Rectangle {
                             border-radius: 8px;
                             clip: m.code != "";
+                            border-width: m.current ? 2px : (m.hit ? 1px : 0px);
+                            border-color: m.current ? Palette.foreground : Palette.foreground.with-alpha(0.45);
                             background: m.notice ? transparent : (m.ours ? Palette.accent-background : Palette.alternate-background);
                             VerticalLayout {
                             HorizontalLayout {
@@ -832,6 +945,10 @@ component ChatPane inherits Rectangle {
                 focus-on-click: false;
                 focus-on-tab-navigation: false;
                 capture-key-pressed(e) => {
+                    if e.modifiers.control && (e.text == "f" || e.text == "F") {
+                        root.open-search();
+                        return accept;
+                    }
                     if !root.read-only && e.modifiers.control && (e.text == "v" || e.text == "V") {
                         if root.paste-image() {
                             return accept;
@@ -1185,6 +1302,10 @@ export component MainWindow inherits Window {
     in-out property <string> chat-draft;
     in-out property <bool> chat-settled: true;
     in property <string> chat-info;
+    in-out property <bool> chat-searching;
+    in-out property <string> chat-search-text;
+    in property <string> chat-search-status;
+    in property <bool> chat-search-can-older;
     in property <bool> chat-has-pending;
     in property <image> chat-pending-image;
     in property <string> chat-pending-label;
@@ -1211,6 +1332,10 @@ export component MainWindow inherits Window {
     callback copy-code(string);
     callback chat-send-pending();
     callback chat-cancel-pending();
+    callback chat-search-changed(string);
+    callback chat-search-step(bool);
+    callback chat-search-older();
+    callback chat-search-close();
     callback chat-paste-image() -> bool;
     callback chat-image-width(length);
     callback new-conversation();
@@ -1382,6 +1507,14 @@ export component MainWindow inherits Window {
             pending-label: root.chat-pending-label;
             send-pending => { root.chat-send-pending(); }
             cancel-pending => { root.chat-cancel-pending(); }
+            searching <=> root.chat-searching;
+            search-text <=> root.chat-search-text;
+            search-status: root.chat-search-status;
+            search-can-older: root.chat-search-can-older;
+            search-changed(t) => { root.chat-search-changed(t); }
+            search-step(o) => { root.chat-search-step(o); }
+            search-older => { root.chat-search-older(); }
+            search-close => { root.chat-search-close(); }
             paste-image => { return root.chat-paste-image(); }
             image-width(w) => { root.chat-image-width(w); }
         }
@@ -1495,6 +1628,10 @@ export component ChatWindow inherits Window {
     in property <bool> has-pending;
     in property <image> pending-image;
     in property <string> pending-label;
+    in-out property <bool> searching;
+    in-out property <string> search-text;
+    in property <string> search-status;
+    in property <bool> search-can-older;
 
     callback send(string);
     callback load-older();
@@ -1505,6 +1642,10 @@ export component ChatWindow inherits Window {
     callback copy-code(string);
     callback send-pending();
     callback cancel-pending();
+    callback search-changed(string);
+    callback search-step(bool);
+    callback search-older();
+    callback search-close();
     callback paste-image() -> bool;
     callback image-width(length);
     // Épingle changée (Rust retient alors la place de la fenêtre).
@@ -1551,6 +1692,14 @@ export component ChatWindow inherits Window {
         pending-label: root.pending-label;
         send-pending => { root.send-pending(); }
         cancel-pending => { root.cancel-pending(); }
+        searching <=> root.searching;
+        search-text <=> root.search-text;
+        search-status: root.search-status;
+        search-can-older: root.search-can-older;
+        search-changed(t) => { root.search-changed(t); }
+        search-step(o) => { root.search-step(o); }
+        search-older => { root.search-older(); }
+        search-close => { root.search-close(); }
         paste-image => { return root.paste-image(); }
         image-width(w) => { root.image-width(w); }
     }

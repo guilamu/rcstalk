@@ -30,6 +30,22 @@ const MSG_CACHE_MAX: usize = 40;
 /// Messages gardés en mémoire par conversation, au plus (les plus récents).
 const MSG_CACHE_PER_CONV: usize = 100;
 
+/// Pages de messages plus anciens chargées au plus par « Chercher plus loin » (50 chacune).
+const SEARCH_PAGES_MAX: u8 = 20;
+
+/// Recherche ouverte dans une conversation.
+struct Search {
+    /// Texte cherché, en minuscules sans accents (vide : rien de marqué).
+    query: String,
+    /// Résultat montré (identifiant du message).
+    cur: Option<String>,
+    /// En train de remonter dans les messages plus anciens, page par page.
+    seeking: bool,
+    pages: u8,
+    /// Nombre de résultats quand la remontée a commencé.
+    before: usize,
+}
+
 /// Derniers messages d'une conversation, gardés en mémoire : elle se rouvre aussitôt, puis
 /// le téléphone met la vue à jour.
 struct CachedPage {
@@ -114,6 +130,7 @@ struct Chat {
     requested: HashMap<String, String>,
     /// Image collée en attente de confirmation : (largeur, hauteur, pixels RGBA).
     pending: Option<(usize, usize, Vec<u8>)>,
+    search: Option<Search>,
 }
 
 impl Chat {
@@ -133,7 +150,68 @@ impl Chat {
             img_max: f32::INFINITY,
             requested: HashMap::new(),
             pending: None,
+            search: None,
         }
+    }
+    fn set_search_status(&self, main: &MainWindow, status: &str, can_older: bool) {
+        match &self.view {
+            View::Window(w) => {
+                w.set_search_status(status.into());
+                w.set_search_can_older(can_older);
+            }
+            View::Main => {
+                main.set_chat_search_status(status.into());
+                main.set_chat_search_can_older(can_older);
+            }
+        }
+    }
+    /// Lignes qui contiennent la recherche (indices dans le modèle, de la plus ancienne à
+    /// la plus récente).
+    fn search_hits(&self) -> Vec<usize> {
+        self.model.iter().enumerate().filter(|(_, r)| r.hit).map(|(i, _)| i).collect()
+    }
+    /// Marque les lignes qui contiennent la recherche et le résultat montré.
+    fn apply_search(&mut self) {
+        let (query, cur) = match &self.search {
+            Some(s) => (s.query.clone(), s.cur.clone()),
+            None => (String::new(), None),
+        };
+        for i in 0..self.model.row_count() {
+            let Some(mut row) = self.model.row_data(i) else { continue };
+            let hit = !query.is_empty() && fold(&row.text).contains(&query);
+            let current = hit && cur.as_deref() == Some(row.id.as_str());
+            if row.hit != hit || row.current != current {
+                row.hit = hit;
+                row.current = current;
+                self.model.set_row_data(i, row);
+            }
+        }
+    }
+    /// « 2 sur 5 », « Aucun résultat »… et le bouton pour remonter plus loin.
+    fn show_search_status(&self, main: &MainWindow) {
+        let Some(s) = &self.search else {
+            self.set_search_status(main, "", false);
+            return;
+        };
+        if s.query.is_empty() {
+            self.set_search_status(main, "", false);
+            return;
+        }
+        if s.seeking {
+            self.set_search_status(main, crate::i18n::tr("Searching older messages…"), false);
+            return;
+        }
+        let hits = self.search_hits();
+        let pos = s.cur.as_ref().and_then(|c| hits.iter().position(|&i| self.model.row_data(i).is_some_and(|r| r.id == c.as_str())));
+        let more = self.older.is_some();
+        let (status, can_older) = match (hits.len(), pos) {
+            (0, _) if more => (crate::i18n::tr("No match in the loaded messages").to_string(), true),
+            (0, _) => (crate::i18n::tr("No match").to_string(), false),
+            // Compté depuis le plus récent : « 1 sur 5 » est le dernier message trouvé.
+            (n, Some(p)) => (crate::i18n::trf("{} of {}", &[&(n - p), &n]), more && p == 0),
+            (n, None) => (crate::i18n::trf("{} matches", &[&n]), false),
+        };
+        self.set_search_status(main, &status, can_older);
     }
     /// Aperçu de l'image collée en attente (`None` : plus d'aperçu).
     fn set_pending_view(&self, main: &MainWindow, v: Option<(Image, String)>) {
@@ -407,6 +485,34 @@ pub fn init(main: &MainWindow, cmd: UnboundedSender<Cmd>, settings: Settings) {
         post(move |s| {
             if let Some(c) = s.inline.clone() {
                 s.image_width(&c, w);
+            }
+        });
+    });
+    main.on_chat_search_changed(|t| {
+        with(|s| {
+            if let Some(c) = s.inline.clone() {
+                s.search_changed(&c, t.as_str());
+            }
+        });
+    });
+    main.on_chat_search_step(|older| {
+        with(|s| {
+            if let Some(c) = s.inline.clone() {
+                s.search_step(&c, older);
+            }
+        });
+    });
+    main.on_chat_search_older(|| {
+        with(|s| {
+            if let Some(c) = s.inline.clone() {
+                s.search_seek(&c);
+            }
+        });
+    });
+    main.on_chat_search_close(|| {
+        with(|s| {
+            if let Some(c) = s.inline.clone() {
+                s.search_close(&c);
             }
         });
     });
@@ -1045,6 +1151,22 @@ impl State {
         let conv_id = conv.id.clone();
         w.on_paste_image(move || with(|s| s.paste_image(&conv_id)).unwrap_or(false));
         let conv_id = conv.id.clone();
+        w.on_search_changed(move |t| {
+            with(|s| s.search_changed(&conv_id, t.as_str()));
+        });
+        let conv_id = conv.id.clone();
+        w.on_search_step(move |older| {
+            with(|s| s.search_step(&conv_id, older));
+        });
+        let conv_id = conv.id.clone();
+        w.on_search_older(move || {
+            with(|s| s.search_seek(&conv_id));
+        });
+        let conv_id = conv.id.clone();
+        w.on_search_close(move || {
+            with(|s| s.search_close(&conv_id));
+        });
+        let conv_id = conv.id.clone();
         w.on_send_pending(move || {
             with(|s| s.send_pending(&conv_id));
         });
@@ -1123,6 +1245,10 @@ impl State {
         m.set_chat_settled(false);
         m.set_chat_has_pending(false);
         m.set_chat_pending_image(Image::default());
+        m.set_chat_searching(false);
+        m.set_chat_search_text("".into());
+        m.set_chat_search_status("".into());
+        m.set_chat_search_can_older(false);
         self.chats.insert(id.clone(), Chat::new(View::Main, conv, model));
         self.show_main();
         self.fill_from_cache(&id);
@@ -1362,10 +1488,17 @@ impl State {
         let scale = chat.window(&self.main).scale_factor();
         upsert_batch(chat, &msgs, &self.cmd, scale);
         chat.show_older(&self.main);
+        let seeking = chat.search.as_ref().is_some_and(|s| s.seeking);
         if let Some(e) = error {
             chat.set_error(&self.main, e);
-        } else {
+            if let Some(s) = chat.search.as_mut() {
+                s.seeking = false;
+            }
+        } else if !seeking {
             chat.keep_position_later(&self.main);
+        }
+        if chat.search.is_some() {
+            self.search_after_older(conv_id);
         }
     }
 
@@ -1546,6 +1679,133 @@ impl State {
         let label = crate::i18n::trf("Pasted image · {} × {}", &[&width, &height]);
         chat.set_pending_view(&self.main, Some((preview, label)));
         true
+    }
+
+    /// Texte de recherche changé : les résultats sont marqués, le plus récent est montré.
+    fn search_changed(&mut self, conv_id: &str, text: &str) {
+        let Some(chat) = self.chats.get_mut(conv_id) else { return };
+        chat.search = Some(Search {
+            query: fold(text.trim()),
+            cur: None,
+            seeking: false,
+            pages: 0,
+            before: 0,
+        });
+        chat.apply_search();
+        let newest = chat.search_hits().last().and_then(|&i| chat.model.row_data(i)).map(|r| r.id.to_string());
+        if let Some(s) = chat.search.as_mut() {
+            s.cur = newest;
+        }
+        chat.apply_search();
+        chat.show_search_status(&self.main);
+    }
+
+    /// Résultat précédent (plus ancien) ou suivant (plus récent). Au plus ancien chargé,
+    /// « précédent » remonte dans les messages plus anciens.
+    fn search_step(&mut self, conv_id: &str, older: bool) {
+        let Some(chat) = self.chats.get_mut(conv_id) else { return };
+        let Some(s) = &chat.search else { return };
+        if s.query.is_empty() || s.seeking {
+            return;
+        }
+        let hits = chat.search_hits();
+        let ids: Vec<String> = hits.iter().filter_map(|&i| chat.model.row_data(i)).map(|r| r.id.to_string()).collect();
+        let pos = s.cur.as_ref().and_then(|c| ids.iter().position(|x| x == c));
+        let next = if older {
+            match pos {
+                Some(p) if p > 0 => Some(ids[p - 1].clone()),
+                None if !ids.is_empty() => ids.last().cloned(),
+                _ => None,
+            }
+        } else {
+            match pos {
+                Some(p) if p + 1 < ids.len() => Some(ids[p + 1].clone()),
+                None if !ids.is_empty() => ids.last().cloned(),
+                _ => return,
+            }
+        };
+        match next {
+            Some(id) => {
+                if let Some(s) = chat.search.as_mut() {
+                    s.cur = Some(id);
+                }
+                chat.apply_search();
+                chat.show_search_status(&self.main);
+            }
+            // Plus rien de plus ancien dans ce qui est chargé : on remonte.
+            None => self.search_seek(conv_id),
+        }
+    }
+
+    /// Remonte dans les messages plus anciens jusqu'à un nouveau résultat (au plus
+    /// `SEARCH_PAGES_MAX` pages d'un coup).
+    fn search_seek(&mut self, conv_id: &str) {
+        let Some(chat) = self.chats.get_mut(conv_id) else { return };
+        if chat.older.is_none() {
+            return;
+        }
+        let before = chat.search_hits().len();
+        let Some(s) = chat.search.as_mut() else { return };
+        if s.query.is_empty() || s.seeking {
+            return;
+        }
+        s.seeking = true;
+        s.pages = 0;
+        s.before = before;
+        chat.show_search_status(&self.main);
+        self.load_older(conv_id);
+        // Pas lancé (hors connexion, déjà en cours) : la remontée s'arrête là.
+        if let Some(chat) = self.chats.get_mut(conv_id)
+            && !chat.loading_older
+            && let Some(s) = chat.search.as_mut()
+        {
+            s.seeking = false;
+            chat.show_search_status(&self.main);
+        }
+    }
+
+    /// Une page plus ancienne est arrivée pendant une remontée : nouveau résultat montré, ou
+    /// page suivante.
+    fn search_after_older(&mut self, conv_id: &str) {
+        let Some(chat) = self.chats.get_mut(conv_id) else { return };
+        let Some(s) = &chat.search else { return };
+        if !s.seeking {
+            chat.show_search_status(&self.main);
+            return;
+        }
+        let hits = chat.search_hits();
+        let found = hits.len().saturating_sub(s.before);
+        let pages = s.pages + 1;
+        if found > 0 {
+            // Les nouveaux sont les plus anciens, en tête : le plus récent d'entre eux.
+            let id = chat.model.row_data(hits[found - 1]).map(|r| r.id.to_string());
+            if let Some(s) = chat.search.as_mut() {
+                s.seeking = false;
+                s.cur = id;
+            }
+            chat.apply_search();
+            chat.show_search_status(&self.main);
+            return;
+        }
+        if chat.older.is_some() && pages < SEARCH_PAGES_MAX {
+            if let Some(s) = chat.search.as_mut() {
+                s.pages = pages;
+            }
+            self.load_older(conv_id);
+            return;
+        }
+        if let Some(s) = chat.search.as_mut() {
+            s.seeking = false;
+        }
+        chat.show_search_status(&self.main);
+    }
+
+    /// Recherche fermée : plus rien de marqué.
+    fn search_close(&mut self, conv_id: &str) {
+        let Some(chat) = self.chats.get_mut(conv_id) else { return };
+        chat.search = None;
+        chat.apply_search();
+        chat.show_search_status(&self.main);
     }
 
     /// « Envoyer » sous l'aperçu de l'image collée.
@@ -2269,6 +2529,12 @@ fn prepare_item(chat: &mut Chat, m: &Message, cmd: &UnboundedSender<Cmd>, scale:
     }
     let mut item = msg_item(m, &chat.conv);
     decorate(chat, &mut item);
+    if let Some(s) = &chat.search
+        && !s.query.is_empty()
+    {
+        item.hit = fold(&item.text).contains(&s.query);
+        item.current = item.hit && s.cur.as_deref() == Some(item.id.as_str());
+    }
     item
 }
 
@@ -2591,6 +2857,8 @@ fn msg_item(m: &Message, conv: &Conversation) -> MsgItem {
         day: Default::default(),
         code_shown: crate::codes::group(code.as_deref().unwrap_or_default()).into(),
         code: code.unwrap_or_default().into(),
+        hit: false,
+        current: false,
     }
 }
 

@@ -160,5 +160,15 @@
   {"en":"Copy","fr":"Copier","es":"Copiar"},
   {"en":"Copied: {}","fr":"Copié : {}","es":"Copiado: {}"},
   {"en":"Pasted image · {} × {}","fr":"Image collée · {} × {}","es":"Imagen pegada · {} × {}"},
-  {"en":"the image is too large to send.","fr":"l'image est trop grande pour être envoyée.","es":"la imagen es demasiado grande para enviarla."}
+  {"en":"the image is too large to send.","fr":"l'image est trop grande pour être envoyée.","es":"la imagen es demasiado grande para enviarla."},
+  {"en":"Search in this conversation","fr":"Rechercher dans la conversation","es":"Buscar en la conversación"},
+  {"en":"Previous match (older)","fr":"Résultat précédent (plus ancien)","es":"Resultado anterior (más antiguo)"},
+  {"en":"Next match (newer)","fr":"Résultat suivant (plus récent)","es":"Resultado siguiente (más reciente)"},
+  {"en":"Close search","fr":"Fermer la recherche","es":"Cerrar la búsqueda"},
+  {"en":"Search older messages","fr":"Chercher plus loin","es":"Buscar más atrás"},
+  {"en":"Searching older messages…","fr":"Recherche dans les messages plus anciens…","es":"Buscando en mensajes más antiguos…"},
+  {"en":"No match in the loaded messages","fr":"Aucun résultat dans les messages chargés","es":"Ningún resultado en los mensajes cargados"},
+  {"en":"No match","fr":"Aucun résultat","es":"Ningún resultado"},
+  {"en":"{} of {}","fr":"{} sur {}","es":"{} de {}"},
+  {"en":"{} matches","fr":"{} résultats","es":"{} resultados"}
 ]

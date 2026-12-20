@@ -2,7 +2,7 @@
 
 **A native, lightweight portable Windows client for your phone's SMS and RCS, in small windows inspired by Google Talk.**
 
-**Current version: v0.1.11** · [Download for Windows](https://github.com/guilamu/rcstalk/releases/latest) (portable .exe)
+**Current version: v0.1.12** · [Download for Windows](https://github.com/guilamu/rcstalk/releases/latest) (portable .exe)
 
 ![RCSTalk: conversation list, a conversation, a separate group window, a new conversation and an alert](captures/rcstalk.png)
 
@@ -45,6 +45,8 @@ and RCS:
 - **Images** are shown as thumbnails. **Files** can be opened or saved. **Links** are
   clickable. You can **send files** with the paper clip or paste an image with Ctrl+V
   (a preview asks you to confirm before it is sent).
+- **Search in a conversation** with Ctrl+F or the magnifier: matches are outlined, the arrows
+  go from one to the next, and "Search older messages" keeps looking further back.
 - **New conversation**: search your phone's contacts by name or number.
 - **Alerts** for new messages in the corner of the screen, with a reply box. They also
   play a sound and flash the taskbar, and each of these can be turned off.
@@ -106,7 +108,7 @@ Since v0.1.3, GitHub Actions builds each release from the source in this reposit
 your download is one of those builds, use the [GitHub CLI](https://cli.github.com):
 
 ```
-gh attestation verify rcstalk-0.1.11-windows-x64.zip --repo guilamu/rcstalk
+gh attestation verify rcstalk-0.1.12-windows-x64.zip --repo guilamu/rcstalk
 ```
 
 RCSTalk keeps its settings, encrypted session and session log in `%APPDATA%\RCSTalk`, and
@@ -131,6 +133,17 @@ rcstalk --demo [--dark] [--no-taskbar] [--shots <folder>]
 ```
 
 ## Changelog
+
+### 0.1.12 (2026-12-20)
+
+**Added**
+
+- Search in a conversation: Ctrl+F or the magnifier in its header. Matching messages are
+  outlined, "2 of 5" counts from the newest, the arrows (or Enter and Shift+Enter) move between
+  matches, and Escape closes the search. Accents and capitals are ignored. When nothing more is
+  found in the loaded messages, "Search older messages" loads earlier ones until it finds the
+  next match (up to 1,000 messages at a time). Google Messages offers no search on the phone,
+  so only this conversation is searched.
 
 ### 0.1.11 (2026-12-20)
 
@@ -297,7 +310,7 @@ Releases are not signed yet. The plan is to apply for free code signing provided
 
 ## Status and disclaimer
 
-RCSTalk is an early, personal project (v0.1.11). It relies on an unofficial,
+RCSTalk is an early, personal project (v0.1.12). It relies on an unofficial,
 reverse-engineered protocol that Google may change at any time. It is **not affiliated
 with or endorsed by Google**. Google Talk, Google Messages and Android are trademarks
 of Google LLC. Use at your own risk.
