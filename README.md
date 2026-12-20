@@ -131,6 +131,14 @@ rcstalk --demo [--dark] [--no-taskbar] [--shots <folder>]
 
 ## Changelog
 
+### 0.1.8 (2026-12-20)
+
+**Changed**
+
+- Conversations open instantly. The most recent ones are loaded in the background after
+  connecting, and a conversation you have already opened keeps its last messages in memory. The
+  phone still refreshes the view right after. Nothing is written to disk.
+
 ### 0.1.7 (2026-12-20)
 
 **Changed**

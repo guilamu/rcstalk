@@ -168,6 +168,12 @@ async fn load_conversations(c: Client) {
             return;
         }
         all.extend(fresh.iter().cloned());
+        // Dès la première page : messages des conversations les plus récentes chargés à
+        // l'avance, pour qu'elles s'ouvrent sans attendre le téléphone.
+        if cursor.is_none() {
+            let ids: Vec<String> = fresh.iter().take(PREFETCH).map(|x| x.id.clone()).collect();
+            tokio::spawn(prefetch_messages(c.clone(), ids, generation_start));
+        }
         ui::post(move |s| s.set_conversations(fresh));
         if done {
             break;
@@ -185,6 +191,26 @@ async fn load_conversations(c: Client) {
         s.conversations_complete(&ids);
         s.set_footer("");
     });
+}
+
+/// Conversations (les plus récentes) dont les messages sont chargés à l'avance.
+const PREFETCH: usize = 8;
+
+/// Première page de messages de chaque conversation, l'une après l'autre (pas de rafale
+/// vers le téléphone), gardée en mémoire par l'interface. Rien n'est marqué comme lu.
+async fn prefetch_messages(c: Client, ids: Vec<String>, generation_start: u64) {
+    for id in ids {
+        if generation() != generation_start {
+            return;
+        }
+        // Une erreur n'empêche rien : la conversation se chargera à l'ouverture.
+        if let Ok(page) = c.list_messages(&id, MESSAGES_PAGE, None).await {
+            if generation() != generation_start {
+                return;
+            }
+            ui::post(move |s| s.messages_prefetched(&id, page.messages, page.next));
+        }
+    }
 }
 
 /// Attend le clic sur « Se connecter avec Google ». `None` : l'interface est fermée.

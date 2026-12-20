@@ -2,7 +2,7 @@
 //! principale ou dans leur propre fenêtre), alerte, icône près de l'horloge, paramètres.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -25,6 +25,16 @@ pub mod demo;
 const TYPING_TIMEOUT: Duration = Duration::from_secs(15);
 /// Nombre de conversations récentes dans le menu de l'icône.
 const TRAY_RECENT: usize = 6;
+/// Conversations dont les derniers messages restent en mémoire (texte seulement).
+const MSG_CACHE_MAX: usize = 40;
+
+/// Derniers messages d'une conversation, gardés en mémoire : elle se rouvre aussitôt, puis
+/// le téléphone met la vue à jour.
+struct CachedPage {
+    msgs: Vec<Message>,
+    /// Curseur des messages plus anciens que cette page.
+    older: Option<Cursor>,
+}
 
 /// Vignette d'une image : celle du côté réseau (taille d'affichage normale × échelle de
 /// l'écran) et, si la vue est plus étroite, sa copie réduite (avec lissage).
@@ -261,6 +271,10 @@ pub struct State {
     /// Conversations épinglées ouvertes à la fermeture précédente : rouvertes dès que la
     /// liste les connaît.
     reopen: Vec<String>,
+    /// Derniers messages par conversation (ouvertes ou chargées à l'avance), et leur ordre
+    /// d'usage, le plus récent à la fin.
+    msg_cache: HashMap<String, CachedPage>,
+    cache_order: VecDeque<String>,
 }
 
 thread_local! {
@@ -481,6 +495,8 @@ pub fn init(main: &MainWindow, cmd: UnboundedSender<Cmd>, settings: Settings) {
             last_foreground: 0,
             update: None,
             reopen,
+            msg_cache: HashMap::new(),
+            cache_order: VecDeque::new(),
         })
     });
     with(|s| {
@@ -656,6 +672,8 @@ impl State {
         self.drafts.clear();
         // Les conversations du nouveau téléphone n'ont pas les mêmes identifiants.
         self.reopen.clear();
+        self.msg_cache.clear();
+        self.cache_order.clear();
         if !self.settings.pinned_chats.is_empty() {
             self.settings.pinned_chats.clear();
             self.settings.save();
@@ -998,6 +1016,7 @@ impl State {
         let id = conv.id.clone();
         self.chats.insert(id.clone(), Chat::new(View::Window(w), conv, model));
         self.pinned_shown(&id, true);
+        self.fill_from_cache(&id);
         let _ = self.cmd.send(Cmd::LoadMessages(id));
     }
 
@@ -1020,6 +1039,7 @@ impl State {
         m.set_chat_loading_older(false);
         self.chats.insert(id.clone(), Chat::new(View::Main, conv, model));
         self.show_main();
+        self.fill_from_cache(&id);
         let _ = self.cmd.send(Cmd::LoadMessages(id));
     }
 
@@ -1107,7 +1127,44 @@ impl State {
         }
     }
 
+    /// Garde la page en mémoire (elle remplace la précédente) ; la plus ancienne
+    /// conversation en sort au-delà de `MSG_CACHE_MAX`.
+    fn cache_page(&mut self, conv_id: &str, msgs: &[Message], older: &Option<Cursor>) {
+        self.cache_order.retain(|x| x != conv_id);
+        self.cache_order.push_back(conv_id.to_string());
+        self.msg_cache.insert(conv_id.to_string(), CachedPage { msgs: msgs.to_vec(), older: older.clone() });
+        while self.cache_order.len() > MSG_CACHE_MAX {
+            if let Some(old) = self.cache_order.pop_front() {
+                self.msg_cache.remove(&old);
+            }
+        }
+    }
+
+    /// Conversation qui vient de s'ouvrir : les messages gardés en mémoire s'affichent tout
+    /// de suite, le téléphone complète ensuite.
+    fn fill_from_cache(&mut self, conv_id: &str) {
+        let Some(page) = self.msg_cache.get(conv_id) else { return };
+        let Some(chat) = self.chats.get_mut(conv_id) else { return };
+        let scale = chat.window(&self.main).scale_factor();
+        upsert_batch(chat, &page.msgs, &self.cmd, scale);
+        chat.loaded = true;
+        chat.older = page.older.clone();
+        chat.show_older(&self.main);
+        scroll_later(chat, &self.main);
+    }
+
+    /// Page chargée à l'avance : gardée en mémoire, ou affichée si la conversation s'est
+    /// ouverte entre-temps sans rien en mémoire.
+    pub fn messages_prefetched(&mut self, conv_id: &str, msgs: Vec<Message>, older: Option<Cursor>) {
+        if self.chats.contains_key(conv_id) {
+            self.messages_loaded(conv_id, msgs, older);
+        } else {
+            self.cache_page(conv_id, &msgs, &older);
+        }
+    }
+
     pub fn messages_loaded(&mut self, conv_id: &str, msgs: Vec<Message>, older: Option<Cursor>) {
+        self.cache_page(conv_id, &msgs, &older);
         let Some(chat) = self.chats.get_mut(conv_id) else { return };
         let scale = chat.window(&self.main).scale_factor();
         upsert_batch(chat, &msgs, &self.cmd, scale);
@@ -1200,6 +1257,12 @@ impl State {
 
     pub fn message_upserted(&mut self, m: Message, old: bool) {
         let fresh = m.is_incoming() && !old;
+        if let Some(page) = self.msg_cache.get_mut(&m.conversation_id) {
+            match page.msgs.iter_mut().find(|x| x.id == m.id) {
+                Some(x) => *x = m.clone(),
+                None => page.msgs.push(m.clone()),
+            }
+        }
         let mut looked_at = false;
         if let Some(chat) = self.chats.get_mut(&m.conversation_id) {
             let scale = chat.window(&self.main).scale_factor();
