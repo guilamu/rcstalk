@@ -134,6 +134,57 @@ unsafe extern "system" fn off_taskbar_proc(h: HWND, msg: u32, wp: usize, lp: isi
     unsafe { DefSubclassProc(h, msg, wp, lp) }
 }
 
+/// Commande « Toujours au premier plan » ajoutée au menu de la barre de titre (clic droit
+/// sur le titre, ou Alt+Espace). Windows ne permet pas d'ajouter un bouton à côté de
+/// réduire / agrandir / fermer sans redessiner toute la barre.
+const SC_ON_TOP: usize = 0xA110;
+
+static ON_TOP_HANDLER: std::sync::OnceLock<Box<dyn Fn(isize) + Send + Sync>> = std::sync::OnceLock::new();
+
+/// Appelle `f` (avec la poignée de la fenêtre) quand on choisit « Toujours au premier plan »
+/// dans le menu de sa barre de titre.
+pub fn on_top_chosen(f: impl Fn(isize) + Send + Sync + 'static) {
+    let _ = ON_TOP_HANDLER.set(Box::new(f));
+}
+
+/// Ajoute « Toujours au premier plan » au menu de la barre de titre (la première fois), et
+/// le coche ou non. Le libellé est réécrit à chaque appel (changement de langue).
+pub fn set_on_top_menu(w: &slint::Window, checked: bool, label: &str) {
+    use windows_sys::Win32::UI::Shell::SetWindowSubclass;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        AppendMenuW, GetMenuState, GetSystemMenu, MF_BYCOMMAND, MF_CHECKED, MF_SEPARATOR, MF_STRING,
+        MF_UNCHECKED, ModifyMenuW,
+    };
+    let Some(h) = hwnd(w) else { return };
+    let text = wide(label);
+    let check = if checked { MF_CHECKED } else { MF_UNCHECKED };
+    unsafe {
+        let menu = GetSystemMenu(h, 0);
+        if menu.is_null() {
+            return;
+        }
+        if GetMenuState(menu, SC_ON_TOP as u32, MF_BYCOMMAND) == u32::MAX {
+            AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
+            AppendMenuW(menu, MF_STRING | check, SC_ON_TOP, text.as_ptr());
+            SetWindowSubclass(h, Some(on_top_proc), 2, 0);
+        } else {
+            ModifyMenuW(menu, SC_ON_TOP as u32, MF_BYCOMMAND | MF_STRING | check, SC_ON_TOP, text.as_ptr());
+        }
+    }
+}
+
+unsafe extern "system" fn on_top_proc(h: HWND, msg: u32, wp: usize, lp: isize, _: usize, _: usize) -> isize {
+    use windows_sys::Win32::UI::Shell::DefSubclassProc;
+    use windows_sys::Win32::UI::WindowsAndMessaging::WM_SYSCOMMAND;
+    if msg == WM_SYSCOMMAND && (wp & 0xFFF0) == SC_ON_TOP {
+        if let Some(f) = ON_TOP_HANDLER.get() {
+            f(h as isize);
+        }
+        return 0;
+    }
+    unsafe { DefSubclassProc(h, msg, wp, lp) }
+}
+
 /// Fait d'une fenêtre sans cadre (l'alerte) une fenêtre d'outils : ni barre des tâches, ni
 /// Alt+Tab.
 pub fn set_tool_window(w: &slint::Window) {

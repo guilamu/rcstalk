@@ -14,7 +14,7 @@ use tray_icon::menu::MenuEvent;
 use tray_icon::{MouseButton, MouseButtonState, TrayIconEvent};
 
 use crate::backend::Cmd;
-use crate::settings::{Geometry, Settings};
+use crate::settings::{Geometry, PinnedChat, Settings};
 use crate::tray::{self, Tray};
 use crate::{media, updates, win};
 use crate::{AlertWindow, ChatWindow, ContactItem, ConvItem, MainWindow, MsgItem, Prefs, SettingsWindow};
@@ -258,6 +258,9 @@ pub struct State {
     last_foreground: isize,
     /// Version plus récente publiée sur GitHub.
     update: Option<String>,
+    /// Conversations épinglées ouvertes à la fermeture précédente : rouvertes dès que la
+    /// liste les connaît.
+    reopen: Vec<String>,
 }
 
 thread_local! {
@@ -283,6 +286,16 @@ pub fn init(main: &MainWindow, cmd: UnboundedSender<Cmd>, settings: Settings) {
 
     main.on_open_conversation(|id| {
         with(|s| s.open_chat(id.as_str()));
+    });
+    main.on_detach_conversation(|id, pin| {
+        with(|s| s.detach_chat(id.as_str(), pin));
+    });
+    main.on_chat_detach(|| {
+        with(|s| {
+            if let Some(id) = s.inline.clone() {
+                s.detach_chat(&id, false);
+            }
+        });
     });
     main.on_filter_changed(|t| {
         with(|s| {
@@ -320,6 +333,7 @@ pub fn init(main: &MainWindow, cmd: UnboundedSender<Cmd>, settings: Settings) {
         });
     });
     main.on_chat_open_link(|l| media_open_link(l.as_str()));
+    main.on_copy_code(|c| media::copy_text(c.as_str()));
     main.on_chat_open_media(|id| {
         with(|s| {
             if let Some(c) = s.inline.clone() {
@@ -419,6 +433,7 @@ pub fn init(main: &MainWindow, cmd: UnboundedSender<Cmd>, settings: Settings) {
         })
     });
     win::on_foreground_changed(|h| post(move |s| s.foreground_changed(h)));
+    win::on_top_chosen(|h| post(move |s| s.on_top_chosen(h)));
 
     let tray = if settings.tray_enabled && !crate::settings::demo() {
         Tray::new(settings.monochrome_icon, false)
@@ -426,6 +441,12 @@ pub fn init(main: &MainWindow, cmd: UnboundedSender<Cmd>, settings: Settings) {
         None
     };
     let start_hidden = settings.tray_enabled && settings.start_in_tray && tray.is_some();
+    let reopen = settings
+        .pinned_chats
+        .iter()
+        .filter(|(_, p)| p.open)
+        .map(|(id, _)| id.clone())
+        .collect();
 
     STATE.with(|st| {
         *st.borrow_mut() = Some(State {
@@ -456,14 +477,30 @@ pub fn init(main: &MainWindow, cmd: UnboundedSender<Cmd>, settings: Settings) {
             alert_timer: slint::Timer::default(),
             last_foreground: 0,
             update: None,
+            reopen,
         })
     });
     with(|s| {
+        // Les réglages de la fenêtre principale sont lus à chaque changement (épingle de la
+        // liste comprise) : ils doivent être remplis dès le départ.
+        fill_prefs(&s.main.global::<Prefs>(), &s.settings, false);
         s.apply_theme(false);
         updates::set_enabled(s.settings.check_updates);
     });
     if !start_hidden {
         with(|s| s.show_main());
+    }
+}
+
+/// Position et taille actuelles d'une fenêtre.
+fn geometry_of(w: &slint::Window) -> Geometry {
+    let p = w.position();
+    let s = w.size();
+    Geometry {
+        x: p.x,
+        y: p.y,
+        width: s.width,
+        height: s.height,
     }
 }
 
@@ -486,12 +523,43 @@ impl State {
             // Au lancement, la fenêtre n'est créée qu'au démarrage de la boucle d'événements.
             post(|s| {
                 win::set_in_taskbar(s.main.window(), !s.off_taskbar());
+                s.main_on_top_menu();
                 win::bring_to_front(s.main.window());
             });
             return;
         }
         win::set_in_taskbar(w, !self.off_taskbar());
+        self.main_on_top_menu();
         win::bring_to_front(w);
+    }
+
+    /// Menu de la barre de titre de la fenêtre principale : « Toujours au premier plan ».
+    fn main_on_top_menu(&self) {
+        win::set_on_top_menu(self.main.window(), self.settings.main_on_top, crate::i18n::tr("Always on top"));
+    }
+
+    /// « Toujours au premier plan » choisi dans le menu de la barre de titre d'une fenêtre.
+    fn on_top_chosen(&mut self, h: isize) {
+        if win::hwnd(self.main.window()).is_some_and(|m| m as isize == h) {
+            self.settings.main_on_top = !self.settings.main_on_top;
+            let paired = self.main.get_state() == "ready";
+            fill_prefs(&self.main.global::<Prefs>(), &self.settings, paired);
+            if let Some(w) = &self.settings_win {
+                fill_prefs(&w.global::<Prefs>(), &self.settings, paired);
+            }
+            self.settings.save();
+            self.main_on_top_menu();
+            return;
+        }
+        for chat in self.chats.values() {
+            if let View::Window(w) = &chat.view
+                && win::hwnd(w.window()).is_some_and(|x| x as isize == h)
+            {
+                // L'épingle de la fenêtre prévient Rust (chat_pinned), qui recoche le menu.
+                w.set_pinned(!w.get_pinned());
+                return;
+            }
+        }
     }
 
     /// La fenêtre principale reste hors de la barre des tâches (il faut l'icône pour la rouvrir).
@@ -527,6 +595,7 @@ impl State {
                     crate::i18n::tr("RCSTalk is still running"),
                     crate::i18n::tr("Click its icon near the clock to reopen the window. “Quit” is in the icon's menu (right-click)."),
                     false,
+                    "",
                 );
             }
         } else {
@@ -537,6 +606,15 @@ impl State {
 
     fn quit(&mut self) {
         self.save_main_geometry();
+        // Les fenêtres épinglées encore ouvertes gardent leur place (et se rouvriront).
+        for (id, chat) in &self.chats {
+            if let View::Window(w) = &chat.view
+                && w.window().is_visible()
+                && let Some(p) = self.settings.pinned_chats.get_mut(id)
+            {
+                p.geometry = geometry_of(w.window());
+            }
+        }
         self.settings.save();
         self.tray = None;
         let _ = slint::quit_event_loop();
@@ -573,6 +651,12 @@ impl State {
         self.chats.clear();
         self.inline = None;
         self.drafts.clear();
+        // Les conversations du nouveau téléphone n'ont pas les mêmes identifiants.
+        self.reopen.clear();
+        if !self.settings.pinned_chats.is_empty() {
+            self.settings.pinned_chats.clear();
+            self.settings.save();
+        }
         self.convs.clear();
         self.typing.clear();
         self.contacts = None;
@@ -625,6 +709,7 @@ impl State {
             }
         }
         self.refresh_list();
+        self.reopen_pinned();
     }
 
     /// Liste de la fois précédente, affichée en attendant le téléphone.
@@ -636,6 +721,7 @@ impl State {
         self.refresh_list();
         self.main.set_state("ready".into());
         self.main.set_status_text(crate::i18n::tr("Connecting to the phone…").into());
+        self.reopen_pinned();
     }
 
     /// Toutes les pages sont arrivées : les conversations de la copie qui n'existent plus
@@ -707,12 +793,14 @@ impl State {
                     }
                     let _ = w.show();
                     win::bring_to_front(w.window());
+                    chat.release_timer.stop();
                 }
                 View::Main => {
                     self.main.set_view("chat".into());
                     self.show_main();
                 }
             }
+            self.pinned_shown(id, true);
             return;
         }
         let Some(conv) = self.convs.iter().find(|c| c.id == id).cloned() else {
@@ -722,14 +810,90 @@ impl State {
     }
 
     fn open_conv(&mut self, conv: Conversation) {
-        if self.settings.conversations_in_windows {
-            self.open_in_window(conv);
+        if self.settings.conversations_in_windows || self.settings.pinned_chats.contains_key(&conv.id) {
+            self.open_in_window(conv, false);
         } else {
             self.open_inline(conv);
         }
     }
 
-    fn open_in_window(&mut self, conv: Conversation) {
+    /// Clic droit « Ouvrir dans une fenêtre à part » (ou bouton de la conversation affichée
+    /// dans la fenêtre principale) : la conversation sort de la liste, brouillon compris ;
+    /// `pin` la garde en plus au premier plan.
+    fn detach_chat(&mut self, id: &str, pin: bool) {
+        if let Some(chat) = self.chats.get(id)
+            && let View::Window(w) = &chat.view
+        {
+            if pin {
+                w.set_pinned(true);
+            }
+            self.open_chat(id);
+            return;
+        }
+        let conv = self
+            .chats
+            .get(id)
+            .map(|c| c.conv.clone())
+            .or_else(|| self.convs.iter().find(|c| c.id == id).cloned());
+        let Some(conv) = conv else { return };
+        if self.inline.as_deref() == Some(id) {
+            self.close_inline();
+        }
+        self.open_in_window(conv, pin);
+    }
+
+    /// Fenêtres épinglées laissées ouvertes à la fermeture précédente.
+    fn reopen_pinned(&mut self) {
+        if self.reopen.is_empty() {
+            return;
+        }
+        let ids = std::mem::take(&mut self.reopen);
+        for id in ids {
+            if self.chats.contains_key(&id) {
+                continue;
+            }
+            match self.convs.iter().find(|c| c.id == id).cloned() {
+                Some(conv) => self.open_in_window(conv, true),
+                // Pas encore dans la liste (pages suivantes) : on attend.
+                None => self.reopen.push(id),
+            }
+        }
+    }
+
+    /// Épingle d'une fenêtre de conversation changée : sa place est retenue (ou oubliée).
+    fn chat_pinned(&mut self, conv_id: &str, pinned: bool) {
+        let Some(chat) = self.chats.get(conv_id) else { return };
+        let View::Window(w) = &chat.view else { return };
+        win::set_on_top_menu(w.window(), pinned, crate::i18n::tr("Always on top"));
+        if pinned {
+            let shown = w.window().is_visible();
+            let geometry = geometry_of(w.window());
+            let p = self
+                .settings
+                .pinned_chats
+                .entry(conv_id.to_string())
+                .or_insert(PinnedChat { geometry, open: shown });
+            if shown {
+                p.geometry = geometry;
+                p.open = true;
+            }
+        } else if self.settings.pinned_chats.remove(conv_id).is_none() {
+            return;
+        }
+        self.settings.save();
+    }
+
+    /// Fenêtre épinglée montrée ou fermée : elle se rouvrira, ou non, au prochain lancement.
+    fn pinned_shown(&mut self, conv_id: &str, open: bool) {
+        if let Some(p) = self.settings.pinned_chats.get_mut(conv_id)
+            && p.open != open
+        {
+            p.open = open;
+            self.settings.save();
+        }
+    }
+
+    fn open_in_window(&mut self, conv: Conversation, pin: bool) {
         let Ok(w) = ChatWindow::new() else { return };
         if let Some(dark) = self.theme_dark(false) {
             w.invoke_set_dark(dark);
@@ -741,8 +905,22 @@ impl State {
         w.set_typing(self.typing.contains_key(&conv.id));
         w.set_typing_label(typing_label(&conv).into());
         w.set_draft(self.drafts.remove(&conv.id).unwrap_or_default().into());
-        if let Some(g) = self.settings.chat_window {
-            w.window().set_size(PhysicalSize::new(g.width, g.height));
+        // Une conversation épinglée revient à sa place, toujours au premier plan.
+        let saved = self.settings.pinned_chats.get(&conv.id).copied();
+        match saved.filter(|p| on_screen(&p.geometry)) {
+            Some(p) => {
+                let g = p.geometry;
+                w.window().set_position(PhysicalPosition::new(g.x, g.y));
+                w.window().set_size(PhysicalSize::new(g.width, g.height));
+            }
+            None => {
+                if let Some(g) = self.settings.chat_window {
+                    w.window().set_size(PhysicalSize::new(g.width, g.height));
+                }
+            }
+        }
+        if pin || saved.is_some() {
+            w.set_pinned(true);
         }
 
         let conv_id = conv.id.clone();
@@ -758,6 +936,7 @@ impl State {
             with(|s| s.load_older(&conv_id));
         });
         w.on_open_link(|l| media_open_link(l.as_str()));
+        w.on_copy_code(|c| media::copy_text(c.as_str()));
         let conv_id = conv.id.clone();
         w.on_open_media(move |id| {
             with(|s| s.open_media(&conv_id, id.as_str(), false));
@@ -777,21 +956,31 @@ impl State {
             let conv_id = conv_id.clone();
             post(move |s| s.image_width(&conv_id, px));
         });
+        // Appelé aussi quand Rust pose l'épingle : traité hors de l'emprunt de l'état.
+        let conv_id = conv.id.clone();
+        w.on_pinned_changed(move |pinned| {
+            let conv_id = conv_id.clone();
+            post(move |s| s.chat_pinned(&conv_id, pinned));
+        });
         // Fermer une conversation la cache : elle se rouvre telle quelle pendant 10 minutes,
         // puis la fenêtre, ses messages et ses images sont libérés (le brouillon reste).
         let weak = w.as_weak();
         let conv_id = conv.id.clone();
         w.window().on_close_requested(move || {
             if let Some(w) = weak.upgrade() {
-                let size = w.window().size();
+                let geometry = geometry_of(w.window());
                 let conv_id = conv_id.clone();
                 with(|s| {
-                    s.settings.chat_window = Some(Geometry {
-                        x: 0,
-                        y: 0,
-                        width: size.width,
-                        height: size.height,
-                    });
+                    match s.settings.pinned_chats.get_mut(&conv_id) {
+                        // Épinglée : sa place à elle, et elle ne se rouvrira pas toute seule.
+                        Some(p) => {
+                            p.geometry = geometry;
+                            p.open = false;
+                        }
+                        None => {
+                            s.settings.chat_window = Some(Geometry { x: 0, y: 0, ..geometry });
+                        }
+                    }
                     s.settings.save();
                     s.release_later(&conv_id);
                 });
@@ -800,8 +989,11 @@ impl State {
         });
 
         let _ = w.show();
+        win::set_on_top_menu(w.window(), w.get_pinned(), crate::i18n::tr("Always on top"));
+        win::bring_to_front(w.window());
         let id = conv.id.clone();
         self.chats.insert(id.clone(), Chat::new(View::Window(w), conv, model));
+        self.pinned_shown(&id, true);
         let _ = self.cmd.send(Cmd::LoadMessages(id));
     }
 
@@ -1330,7 +1522,7 @@ impl State {
         }
         let conv = self.convs.iter().find(|c| c.id == m.conversation_id);
         if self.settings.hide_notification_content {
-            self.show_alert(Some(m.conversation_id.clone()), "RCSTalk", crate::i18n::tr("New message"), false);
+            self.show_alert(Some(m.conversation_id.clone()), "RCSTalk", crate::i18n::tr("New message"), false, "");
             return;
         }
         let mut name = conv.map(|c| c.name.clone()).unwrap_or_else(|| crate::i18n::tr("New message").into());
@@ -1346,10 +1538,11 @@ impl State {
             text = crate::i18n::tr("[attachment]").into();
         }
         let can_reply = conv.is_some_and(|c| !c.read_only);
-        self.show_alert(Some(m.conversation_id.clone()), &name, &text, can_reply);
+        let code = if m.is_ours() { None } else { crate::codes::find_code(&m.text()) };
+        self.show_alert(Some(m.conversation_id.clone()), &name, &text, can_reply, code.as_deref().unwrap_or(""));
     }
 
-    fn show_alert(&mut self, conv_id: Option<String>, name: &str, text: &str, can_reply: bool) {
+    fn show_alert(&mut self, conv_id: Option<String>, name: &str, text: &str, can_reply: bool, code: &str) {
         if let Some(a) = &self.alert {
             if a.window().is_visible() && self.alert_conv != conv_id && !a.get_draft().is_empty() {
                 return;
@@ -1369,6 +1562,7 @@ impl State {
             a.on_reply(|t| {
                 with(|s| s.alert_reply(t.trim()));
             });
+            a.on_copy_code(|c| media::copy_text(c.as_str()));
             self.alert = Some(a);
         }
         let Some(a) = self.alert.as_ref().map(|a| a.clone_strong()) else { return };
@@ -1378,6 +1572,7 @@ impl State {
         a.set_name(name.into());
         a.set_text(text.into());
         a.set_can_reply(can_reply);
+        a.set_code(code.into());
         self.alert_conv = conv_id;
         self.arm_alert_timer(Duration::from_secs(self.settings.popup_seconds.clamp(3, 60) as u64));
 
@@ -1673,6 +1868,14 @@ impl State {
             let hide = self.off_taskbar();
             win::set_in_taskbar(self.main.window(), !hide);
         }
+        self.main_on_top_menu();
+        if lang_changed {
+            for chat in self.chats.values() {
+                if let View::Window(w) = &chat.view {
+                    win::set_on_top_menu(w.window(), w.get_pinned(), crate::i18n::tr("Always on top"));
+                }
+            }
+        }
     }
 
     fn set_paired(&self, paired: bool) {
@@ -1694,6 +1897,7 @@ impl State {
 fn fill_prefs(p: &Prefs, st: &Settings, paired: bool) {
     p.set_version(concat!("v", env!("CARGO_PKG_VERSION")).into());
     p.set_conversations_in_windows(st.conversations_in_windows);
+    p.set_main_on_top(st.main_on_top);
     p.set_start_with_windows(win::starts_with_windows());
     p.set_start_in_tray(st.start_in_tray);
     p.set_tray_enabled(st.tray_enabled);
@@ -1714,6 +1918,7 @@ fn fill_prefs(p: &Prefs, st: &Settings, paired: bool) {
 
 fn read_prefs(p: &Prefs, st: &mut Settings) {
     st.conversations_in_windows = p.get_conversations_in_windows();
+    st.main_on_top = p.get_main_on_top();
     st.start_with_windows = p.get_start_with_windows();
     st.start_in_tray = p.get_start_in_tray();
     st.tray_enabled = p.get_tray_enabled();
@@ -2036,6 +2241,8 @@ fn msg_item(m: &Message, conv: &Conversation) -> MsgItem {
     };
     let text = clean_text(&text);
     let ours = m.is_ours();
+    // Code à usage unique, seulement dans les messages reçus.
+    let code = if ours || notice { None } else { crate::codes::find_code(&text) };
     let meta = if ours {
         if m.is_failed() {
             crate::i18n::tr("Sending failed").to_string()
@@ -2071,6 +2278,7 @@ fn msg_item(m: &Message, conv: &Conversation) -> MsgItem {
         // Remplis par label_rows, d'après les messages voisins.
         time: Default::default(),
         day: Default::default(),
+        code: code.unwrap_or_default().into(),
     }
 }
 

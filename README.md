@@ -32,7 +32,13 @@ and RCS:
 - Conversation list with search, unread messages in bold, and "Typing…" indicators.
   The list updates live and shows the last known list instantly at startup.
 - Conversations in the main window or **one window per conversation** (Google Talk
-  style), with a pin button to keep a window on top.
+  style), with a pin button to keep a window on top. Right-click a conversation in the list
+  to open it in its own window, pinned on top if you like; pinned windows come back where you
+  left them.
+- **One-time codes**: a button under a received verification code (and in the alert) copies
+  it to the clipboard.
+- The main window can stay on top too (pin button, Settings, or "Always on top" in the
+  title bar menu).
 - Day separators and message times, sender names in groups, and selectable text.
   Older messages load on demand.
 - **Images** are shown as thumbnails. **Files** can be opened or saved. **Links** are
@@ -123,6 +129,21 @@ rcstalk --demo [--dark] [--no-taskbar] [--shots <folder>]
 ```
 
 ## Changelog
+
+### 0.1.6 (2026-12-20)
+
+**Added**
+
+- Right-click a conversation in the list to open it in a separate window, or in a window kept
+  on top, even when conversations open in the main window. A button in the conversation header
+  does the same.
+- Windows kept on top remember their place and size, and reopen at the next launch if they were
+  open.
+- The main window can be kept on top: pin button next to Settings, option in Settings, or
+  "Always on top" in the title bar menu (right-click the title, or Alt+Space). Conversation
+  windows have it too.
+- Received one-time codes (verification, sign-in, 2FA) get a button that copies the code, under
+  the message and in the alert.
 
 ### 0.1.5 (2026-12-19)
 

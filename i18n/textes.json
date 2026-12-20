@@ -149,5 +149,12 @@
   {"en":"file too large (more than {} MB).","fr":"fichier trop gros (plus de {} Mo).","es":"archivo demasiado grande (más de {} MB)."},
   {"en":"Version {} is available","fr":"La version {} est disponible","es":"La versión {} está disponible"},
   {"en":"Check for updates","fr":"Vérifier les mises à jour","es":"Buscar actualizaciones"},
-  {"en":"Once a day, on GitHub. Nothing is installed.","fr":"Une fois par jour, auprès de GitHub. Rien n'est installé.","es":"Una vez al día, en GitHub. No se instala nada."}
+  {"en":"Once a day, on GitHub. Nothing is installed.","fr":"Une fois par jour, auprès de GitHub. Rien n'est installé.","es":"Una vez al día, en GitHub. No se instala nada."},
+  {"en":"Open in a separate window","fr":"Ouvrir dans une fenêtre à part","es":"Abrir en una ventana aparte"},
+  {"en":"Open in a window kept on top","fr":"Ouvrir dans une fenêtre au premier plan","es":"Abrir en una ventana en primer plano"},
+  {"en":"Keep the main window on top","fr":"Garder la fenêtre principale au premier plan","es":"Mantener la ventana principal en primer plano"},
+  {"en":"Otherwise, right-click a conversation to open it in its own window.","fr":"Sinon, faites un clic droit sur une conversation pour l'ouvrir dans sa propre fenêtre.","es":"Si no, haga clic derecho en una conversación para abrirla en su propia ventana."},
+  {"en":"Copy the code","fr":"Copier le code","es":"Copiar el código"},
+  {"en":"Copied","fr":"Copié","es":"Copiado"},
+  {"en":"Always on top","fr":"Toujours au premier plan","es":"Siempre en primer plano"}
 ]

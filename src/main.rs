@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod backend;
+mod codes;
 mod dpapi;
 mod i18n;
 mod login;

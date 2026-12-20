@@ -33,6 +33,8 @@ export struct MsgItem {
     time: string,
     // Date affichée au-dessus du premier message de chaque jour.
     day: string,
+    // Code à usage unique repéré dans un message reçu ("" : aucun).
+    code: string,
 }
 
 export struct ContactItem {
@@ -47,6 +49,8 @@ export struct ContactItem {
 // Réglages, partagés par la vue Paramètres de la fenêtre principale et la fenêtre séparée.
 export global Prefs {
     in-out property <bool> conversations-in-windows;
+    // Fenêtre principale toujours au premier plan.
+    in-out property <bool> main-on-top;
     in-out property <bool> start-with-windows;
     in-out property <bool> start-in-tray;
     in-out property <bool> tray-enabled;
@@ -140,6 +144,56 @@ component IconButton inherits Rectangle {
     }
 }
 
+// Bouton « Copier 634714 » sous un message qui contient un code à usage unique.
+// Affiche « Copié » deux secondes après le clic.
+component CodeButton inherits Rectangle {
+    in property <string> code;
+    callback copy(string);
+    property <bool> copied;
+    height: 28px;
+    width: row.preferred-width;
+    border-radius: 14px;
+    border-width: 1px;
+    border-color: Palette.accent-background;
+    background: touch.pressed ? Palette.accent-background.with-alpha(0.25)
+        : touch.has-hover ? Palette.accent-background.with-alpha(0.15) : transparent;
+    accessible-role: button;
+    accessible-label: @tr("Copy the code") + " " + root.code;
+    accessible-action-default => { root.copy(root.code); root.copied = true; }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.copy(root.code);
+            root.copied = true;
+        }
+    }
+    Timer {
+        interval: 2s;
+        running: root.copied;
+        triggered => { root.copied = false; }
+    }
+    row := HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 12px;
+        spacing: 6px;
+        Image {
+            source: @image-url("icons/copy.svg");
+            width: 14px;
+            height: 14px;
+            y: (parent.height - self.height) / 2;
+            colorize: Palette.accent-background;
+        }
+        Text {
+            text: root.copied ? @tr("Copied") : root.code;
+            font-size: 13px;
+            font-weight: 600;
+            letter-spacing: root.copied ? 0px : 1px;
+            color: Theme.dark ? Palette.foreground : Palette.accent-background;
+            vertical-alignment: center;
+        }
+    }
+}
+
 // Barre du haut, la même pour toutes les vues, suivie d'un filet.
 component Header inherits VerticalLayout {
     HorizontalLayout {
@@ -165,64 +219,80 @@ component HeaderTitle inherits Text {
 component ConvRow inherits Rectangle {
     in property <ConvItem> item;
     callback clicked();
+    // Clic droit : ouvrir dans une fenêtre à part, gardée ou non au premier plan.
+    callback detach(bool);
     height: 56px;
-    touch := TouchArea {
-        clicked => { root.clicked(); }
-    }
-    Rectangle {
-        x: 4px;
-        width: parent.width - 8px;
-        border-radius: 4px;
-        background: touch.pressed ? Theme.pressed : touch.has-hover ? Theme.hover : transparent;
-    }
-    HorizontalLayout {
-        padding-left: 12px;
-        padding-right: 12px;
-        spacing: 10px;
-        VerticalLayout {
-            alignment: center;
-            Avatar {
-                initials: root.item.initials;
+    ContextMenuArea {
+        width: 100%;
+        height: 100%;
+        Menu {
+            MenuItem {
+                title: @tr("Open in a separate window");
+                activated => { root.detach(false); }
+            }
+            MenuItem {
+                title: @tr("Open in a window kept on top");
+                activated => { root.detach(true); }
             }
         }
-        VerticalLayout {
-            alignment: center;
-            spacing: 3px;
-            horizontal-stretch: 1;
-            HorizontalLayout {
-                spacing: 8px;
-                Text {
-                    text: root.item.name;
-                    font-size: 14px;
-                    font-weight: root.item.unread ? 700 : 400;
-                    overflow: elide;
-                    horizontal-stretch: 1;
-                }
-                Text {
-                    text: root.item.time;
-                    font-size: 12px;
-                    color: root.item.unread ? Palette.accent-background : Theme.muted;
-                    vertical-alignment: center;
+        touch := TouchArea {
+            clicked => { root.clicked(); }
+        }
+        Rectangle {
+            x: 4px;
+            width: parent.width - 8px;
+            border-radius: 4px;
+            background: touch.pressed ? Theme.pressed : touch.has-hover ? Theme.hover : transparent;
+        }
+        HorizontalLayout {
+            padding-left: 12px;
+            padding-right: 12px;
+            spacing: 10px;
+            VerticalLayout {
+                alignment: center;
+                Avatar {
+                    initials: root.item.initials;
                 }
             }
-            HorizontalLayout {
-                spacing: 8px;
-                Text {
-                    text: root.item.typing ? @tr("Typing…") : root.item.preview;
-                    font-size: 12px;
-                    font-weight: root.item.unread ? 600 : 400;
-                    color: root.item.typing ? Palette.accent-background
-                        : root.item.unread ? Palette.foreground.with-alpha(0.9) : Theme.muted;
-                    overflow: elide;
-                    horizontal-stretch: 1;
+            VerticalLayout {
+                alignment: center;
+                spacing: 3px;
+                horizontal-stretch: 1;
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text {
+                        text: root.item.name;
+                        font-size: 14px;
+                        font-weight: root.item.unread ? 700 : 400;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                    }
+                    Text {
+                        text: root.item.time;
+                        font-size: 12px;
+                        color: root.item.unread ? Palette.accent-background : Theme.muted;
+                        vertical-alignment: center;
+                    }
                 }
-                if root.item.unread: VerticalLayout {
-                    alignment: center;
-                    Rectangle {
-                        width: 8px;
-                        height: 8px;
-                        border-radius: 4px;
-                        background: Palette.accent-background;
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text {
+                        text: root.item.typing ? @tr("Typing…") : root.item.preview;
+                        font-size: 12px;
+                        font-weight: root.item.unread ? 600 : 400;
+                        color: root.item.typing ? Palette.accent-background
+                            : root.item.unread ? Palette.foreground.with-alpha(0.9) : Theme.muted;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                    }
+                    if root.item.unread: VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 8px;
+                            height: 8px;
+                            border-radius: 4px;
+                            background: Palette.accent-background;
+                        }
                     }
                 }
             }
@@ -280,6 +350,8 @@ component ChatPane inherits Rectangle {
     in property <bool> read-only;
     in property <bool> show-back;
     in property <bool> show-pin;
+    // Bouton « Ouvrir dans une fenêtre à part » (conversation affichée dans la liste).
+    in property <bool> show-detach;
     // Rust l'incrémente pour faire défiler jusqu'en bas.
     in property <int> scroll-tick;
     // Des messages plus anciens restent à charger.
@@ -295,11 +367,13 @@ component ChatPane inherits Rectangle {
 
     callback send(string);
     callback back();
+    callback detach();
     callback load-older();
     callback open-link(string);
     callback open-media(string);
     callback save-media(string);
     callback attach();
+    callback copy-code(string);
     // Ctrl+V : vrai si une image du presse-papiers a été prise (sinon collage normal).
     callback paste-image() -> bool;
     // Largeur maximale d'une image (elle suit celle de la fenêtre) : Rust refait les
@@ -340,6 +414,11 @@ component ChatPane inherits Rectangle {
             }
             HeaderTitle {
                 text: root.name;
+            }
+            if root.show-detach: IconButton {
+                icon: @image-url("icons/detach.svg");
+                label: @tr("Open in a separate window");
+                clicked => { root.detach(); }
             }
             if root.show-pin: IconButton {
                 icon: @image-url("icons/pin.svg");
@@ -544,6 +623,13 @@ component ChatPane inherits Rectangle {
                                 }
                             }
                         }
+                        if m.code != "": HorizontalLayout {
+                            alignment: start;
+                            CodeButton {
+                                code: m.code;
+                                copy(c) => { root.copy-code(c); }
+                            }
+                        }
                         if m.meta != "" || m.time != "": HorizontalLayout {
                             alignment: m.ours ? end : start;
                             spacing: 6px;
@@ -741,7 +827,12 @@ component SettingsPane inherits Rectangle {
                     }
                     PrefCheck {
                         text: @tr("One window per conversation");
+                        note: @tr("Otherwise, right-click a conversation to open it in its own window.");
                         checked <=> Prefs.conversations-in-windows;
+                    }
+                    PrefCheck {
+                        text: @tr("Keep the main window on top");
+                        checked <=> Prefs.main-on-top;
                     }
                     PrefCheck {
                         text: @tr("Launch at Windows startup");
@@ -927,6 +1018,7 @@ export component MainWindow inherits Window {
     preferred-height: 560px;
     min-width: 280px;
     min-height: 440px;
+    always-on-top: Prefs.main-on-top;
 
     // "choose", "signin" (compte Google à reconnecter, téléphone toujours associé), "emoji", "connecting", "ready", "error"
     in property <string> state: "connecting";
@@ -961,16 +1053,20 @@ export component MainWindow inherits Window {
     in property <string> new-status;
 
     callback open-conversation(string);
+    // Clic droit sur une conversation : fenêtre à part (vrai : gardée au premier plan).
+    callback detach-conversation(string, bool);
     callback filter-changed(string);
     callback retry(bool);
     callback pair();
     callback chat-send(string);
     callback chat-back();
+    callback chat-detach();
     callback chat-load-older();
     callback chat-open-link(string);
     callback chat-open-media(string);
     callback chat-save-media(string);
     callback chat-attach();
+    callback copy-code(string);
     callback chat-paste-image() -> bool;
     callback chat-image-width(length);
     callback new-conversation();
@@ -1081,6 +1177,15 @@ export component MainWindow inherits Window {
                     clicked => { root.new-conversation(); }
                 }
                 IconButton {
+                    icon: @image-url("icons/pin.svg");
+                    active: Prefs.main-on-top;
+                    label: Prefs.main-on-top ? @tr("Stop keeping on top") : @tr("Keep on top");
+                    clicked => {
+                        Prefs.main-on-top = !Prefs.main-on-top;
+                        Prefs.changed();
+                    }
+                }
+                IconButton {
                     icon: @image-url("icons/settings.svg");
                     label: @tr("Settings");
                     clicked => { root.open-settings(); }
@@ -1096,6 +1201,7 @@ export component MainWindow inherits Window {
                 for c in root.conversations: ConvRow {
                     item: c;
                     clicked => { root.open-conversation(c.id); }
+                    detach(pin) => { root.detach-conversation(c.id, pin); }
                 }
             }
         }
@@ -1104,6 +1210,7 @@ export component MainWindow inherits Window {
             vertical-stretch: 1;
             show-back: true;
             show-pin: false;
+            show-detach: true;
             name: root.chat-name;
             messages: root.chat-messages;
             typing: root.chat-typing;
@@ -1118,11 +1225,13 @@ export component MainWindow inherits Window {
             draft <=> root.chat-draft;
             send(t) => { root.chat-send(t); }
             back => { root.chat-back(); }
+            detach => { root.chat-detach(); }
             load-older => { root.chat-load-older(); }
             open-link(l) => { root.chat-open-link(l); }
             open-media(id) => { root.chat-open-media(id); }
             save-media(id) => { root.chat-save-media(id); }
             attach => { root.chat-attach(); }
+            copy-code(c) => { root.copy-code(c); }
             paste-image => { return root.chat-paste-image(); }
             image-width(w) => { root.chat-image-width(w); }
         }
@@ -1239,8 +1348,15 @@ export component ChatWindow inherits Window {
     callback open-media(string);
     callback save-media(string);
     callback attach();
+    callback copy-code(string);
     callback paste-image() -> bool;
     callback image-width(length);
+    // Épingle changée (Rust retient alors la place de la fenêtre).
+    callback pinned-changed(bool);
+
+    changed pinned => {
+        root.pinned-changed(self.pinned);
+    }
 
     title: root.name;
     icon: @image-url("icons/app.svg");
@@ -1272,6 +1388,7 @@ export component ChatWindow inherits Window {
         open-media(id) => { root.open-media(id); }
         save-media(id) => { root.save-media(id); }
         attach => { root.attach(); }
+        copy-code(c) => { root.copy-code(c); }
         paste-image => { return root.paste-image(); }
         image-width(w) => { root.image-width(w); }
     }
@@ -1309,6 +1426,8 @@ export component AlertWindow inherits Window {
     in property <string> name;
     in property <string> text;
     in property <bool> can-reply;
+    // Code à usage unique du message ("" : aucun).
+    in property <string> code;
     in-out property <string> draft;
     // La souris est dessus ou une réponse est en cours : ne pas fermer.
     out property <bool> busy: area.has-hover || root.draft != "";
@@ -1316,6 +1435,7 @@ export component AlertWindow inherits Window {
     callback open();
     callback dismiss();
     callback reply(string);
+    callback copy-code(string);
 
     Rectangle {
         background: Palette.background;
@@ -1353,6 +1473,13 @@ export component AlertWindow inherits Window {
                 wrap: word-wrap;
                 overflow: elide;
                 max-height: 54px;
+            }
+            if root.code != "": HorizontalLayout {
+                alignment: start;
+                CodeButton {
+                    code: root.code;
+                    copy(c) => { root.copy-code(c); }
+                }
             }
             if root.can-reply: HorizontalLayout {
                 spacing: 6px;

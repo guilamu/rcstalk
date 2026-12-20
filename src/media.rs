@@ -174,6 +174,13 @@ pub fn size_label(bytes: i64) -> String {
     format!("{s} {unit}")
 }
 
+/// Copie un texte (code à usage unique) dans le presse-papiers.
+pub fn copy_text(text: &str) {
+    if let Ok(mut cb) = arboard::Clipboard::new() {
+        let _ = cb.set_text(text.to_string());
+    }
+}
+
 /// Image du presse-papiers, en RGBA : (largeur, hauteur, pixels).
 pub fn clipboard_image() -> Option<(usize, usize, Vec<u8>)> {
     let mut cb = arboard::Clipboard::new().ok()?;

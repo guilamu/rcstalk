@@ -1,5 +1,6 @@
 //! Réglages, gardés dans `%APPDATA%\RCSTalk\settings.json` (rien de secret).
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -12,11 +13,24 @@ pub struct Geometry {
     pub height: u32,
 }
 
+/// Fenêtre de conversation gardée au premier plan : sa place, et si elle était ouverte
+/// (elle se rouvre alors au lancement suivant).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PinnedChat {
+    pub geometry: Geometry,
+    pub open: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     /// Ouvrir chaque conversation dans sa propre fenêtre (sinon : dans la fenêtre principale).
     pub conversations_in_windows: bool,
+    /// Fenêtre principale toujours au premier plan.
+    pub main_on_top: bool,
+    /// Conversations épinglées (fenêtre à part gardée au premier plan), par identifiant.
+    pub pinned_chats: BTreeMap<String, PinnedChat>,
     /// Icône près de l'horloge ; fermer la fenêtre principale la cache au lieu de quitter.
     pub tray_enabled: bool,
     /// Démarrer caché près de l'horloge.
@@ -59,6 +73,8 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             conversations_in_windows: false,
+            main_on_top: false,
+            pinned_chats: BTreeMap::new(),
             tray_enabled: true,
             start_in_tray: false,
             hide_from_taskbar: false,
