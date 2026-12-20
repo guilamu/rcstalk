@@ -1,5 +1,6 @@
-//! Codes à usage unique (validation, connexion, 2FA) repérés dans les SMS reçus, pour
-//! les copier d'un clic. Rien n'est envoyé ni gardé : la recherche se fait à l'affichage.
+//! Codes à usage unique (validation, connexion, 2FA), adresses e-mail et numéros de
+//! téléphone repérés dans les messages, pour les copier d'un clic. Rien n'est envoyé ni
+//! gardé : la recherche se fait à l'affichage.
 
 /// Mots qui annoncent un code (texte en minuscules, sans accents).
 const KEYWORDS: &[&str] = &[
@@ -46,6 +47,130 @@ pub fn find_code(text: &str) -> Option<String> {
         }
     }
     best.map(|(_, c)| c)
+}
+
+/// Code affiché en deux groupes quand il est assez long : « 426 980 », « 1234 5678 »,
+/// « 123 4567 » ; tel quel en dessous de 6 chiffres.
+pub fn group(code: &str) -> String {
+    let n = code.chars().count();
+    if n < 6 {
+        return code.to_string();
+    }
+    let (a, b): (String, String) = (code.chars().take(n / 2).collect(), code.chars().skip(n / 2).collect());
+    format!("{a} {b}")
+}
+
+/// Premier e-mail ou numéro de téléphone de `s` : (début, fin) en octets, et la valeur à
+/// copier (le numéro sans espaces, points, tirets ni parenthèses).
+pub fn find_contact(s: &str) -> Option<(usize, usize, String)> {
+    let chars: Vec<(usize, char)> = s.char_indices().collect();
+    let byte_end = |k: usize| chars.get(k).map_or(s.len(), |&(b, _)| b);
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i].1;
+        let prev = i.checked_sub(1).map(|k| chars[k].1);
+        let starts_word = prev.is_none_or(|p| !p.is_alphanumeric() && !"._%+-@/".contains(p));
+        // E-mail : il commence au début d'un mot et a un @ un peu plus loin.
+        if starts_word && is_local(c) {
+            if let Some(end) = email_end(&chars, i) {
+                let (a, b) = (chars[i].0, byte_end(end));
+                return Some((a, b, s[a..b].to_string()));
+            }
+        }
+        // Numéro : « + » ou « 0 » ou « ( » en début de mot.
+        // (Pas la suite d'un nombre : « FR76 3000 0112… », « 1 250 000 ».)
+        let after_number = i >= 2 && matches!(chars[i - 1].1, ' ' | '.' | '-' | '\u{a0}') && chars[i - 2].1.is_ascii_digit();
+        if (c == '+' || c == '0' || c == '(')
+            && !after_number
+            && prev.is_none_or(|p| !p.is_alphanumeric() && p != '+' && p != '/' && p != '.' && p != ',')
+        {
+            if let Some((end, value)) = phone_end(&chars, i) {
+                return Some((chars[i].0, byte_end(end), value));
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+fn is_local(c: char) -> bool {
+    c.is_ascii_alphanumeric() || "._%+-".contains(c)
+}
+
+/// Fin (exclue, en caractères) d'un e-mail commençant à `i`.
+fn email_end(c: &[(usize, char)], i: usize) -> Option<usize> {
+    let mut j = i;
+    while j < c.len() && is_local(c[j].1) {
+        j += 1;
+    }
+    if j == i || j >= c.len() || c[j].1 != '@' || c[i].1 == '.' {
+        return None;
+    }
+    let dom = j + 1;
+    let mut k = dom;
+    while k < c.len() && (c[k].1.is_alphanumeric() || c[k].1 == '.' || c[k].1 == '-') {
+        k += 1;
+    }
+    // Point final de phrase.
+    while k > dom && matches!(c[k - 1].1, '.' | '-') {
+        k -= 1;
+    }
+    let domain: String = c[dom..k].iter().map(|&(_, ch)| ch).collect();
+    let tld = domain.rsplit('.').next().unwrap_or("");
+    if !domain.contains('.') || domain.starts_with('.') || domain.contains("..") || tld.chars().count() < 2
+        || !tld.chars().all(|ch| ch.is_alphabetic())
+    {
+        return None;
+    }
+    Some(k)
+}
+
+/// Fin (exclue, en caractères) et chiffres d'un numéro commençant à `i` : groupes de
+/// chiffres séparés par une espace, un point, un tiret ou des parenthèses, 9 à 15 chiffres
+/// en tout, commençant par « + », « 0 » ou « ( ».
+fn phone_end(c: &[(usize, char)], i: usize) -> Option<(usize, String)> {
+    let mut value = String::new();
+    let mut j = i;
+    if c[j].1 == '+' {
+        value.push('+');
+        j += 1;
+    }
+    let mut digits = 0;
+    let mut last_digit = j;
+    let mut open = false;
+    while j < c.len() {
+        let ch = c[j].1;
+        if ch.is_ascii_digit() {
+            value.push(ch);
+            digits += 1;
+            j += 1;
+            last_digit = j;
+        } else if ch == '(' && !open && j + 1 < c.len() && c[j + 1].1.is_ascii_digit() {
+            open = true;
+            j += 1;
+        } else if ch == ')' && open {
+            open = false;
+            j += 1;
+        } else if matches!(ch, ' ' | '.' | '-' | '\u{a0}') && j + 1 < c.len() && (c[j + 1].1.is_ascii_digit() || c[j + 1].1 == '(') && j > i {
+            j += 1;
+        } else {
+            break;
+        }
+    }
+    let end = if c.get(last_digit).is_some_and(|&(_, ch)| ch == ')') { last_digit + 1 } else { last_digit };
+    if !(9..=15).contains(&digits) {
+        return None;
+    }
+    // Collé à une lettre ou suivi d'une unité : pas un numéro.
+    if c.get(end).is_some_and(|&(_, ch)| ch.is_alphanumeric() || matches!(ch, '€' | '$' | '%' | '£')) {
+        return None;
+    }
+    // Montant ou référence : un numéro commence par « + », « 0 » ou « ( ».
+    let first = c[i].1;
+    if first == '(' && !value.starts_with('0') && !value.starts_with('+') && digits != 10 {
+        return None;
+    }
+    Some((end, value))
 }
 
 /// Nombres plausibles : (début, fin, chiffres), en positions de caractères.
@@ -176,6 +301,38 @@ mod tests {
         for (sms, code) in cas {
             assert_eq!(find_code(sms).as_deref(), Some(code), "{sms}");
         }
+    }
+
+    #[test]
+    fn contacts() {
+        let f = |s: &str| super::find_contact(s).map(|(a, b, v)| (s[a..b].to_string(), v));
+        assert_eq!(f("Écrivez à jean.dupont@fo-fnecfp.fr."), Some(("jean.dupont@fo-fnecfp.fr".into(), "jean.dupont@fo-fnecfp.fr".into())));
+        assert_eq!(f("Appelle-moi au 06 12 34 56 78 stp"), Some(("06 12 34 56 78".into(), "0612345678".into())));
+        assert_eq!(f("Tél. : 06.12.34.56.78"), Some(("06.12.34.56.78".into(), "0612345678".into())));
+        assert_eq!(f("Numéro +33 6 12 34 56 78, merci"), Some(("+33 6 12 34 56 78".into(), "+33612345678".into())));
+        assert_eq!(f("+33 (0)1 23 45 67 89"), Some(("+33 (0)1 23 45 67 89".into(), "+330123456789".into())));
+        assert_eq!(f("(206) 555-0142 is my number"), Some(("(206) 555-0142".into(), "2065550142".into())));
+        assert_eq!(f("Contact : 0612345678"), Some(("0612345678".into(), "0612345678".into())));
+        for s in [
+            "Votre code est 634714",
+            "Le 2026-12-20 à 14h30",
+            "Total : 1 250 000 €",
+            "Commande 123456789 expédiée",
+            "IBAN FR76 3000 6000 0112 3456 7890 189",
+            "Voir https://exemple.fr/a@b",
+            "un @ seul, et a@b",
+            "version 0.1.7",
+        ] {
+            assert_eq!(f(s), None, "{s}");
+        }
+    }
+
+    #[test]
+    fn groupes() {
+        assert_eq!(super::group("426980"), "426 980");
+        assert_eq!(super::group("12345678"), "1234 5678");
+        assert_eq!(super::group("1234567"), "123 4567");
+        assert_eq!(super::group("4821"), "4821");
     }
 
     #[test]

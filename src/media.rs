@@ -260,11 +260,15 @@ pub fn encode_png(w: usize, h: usize, rgba: Vec<u8>) -> Option<Vec<u8>> {
     Some(out.into_inner())
 }
 
-/// Texte d'une bulle : les adresses web deviennent des liens, le reste est pris tel quel
-/// (aucune mise en forme Markdown venant du message).
+/// Début des liens qui copient au lieu d'ouvrir (e-mails et numéros de téléphone).
+pub const COPY_LINK: &str = "rcstalk-copy:";
+
+/// Texte d'une bulle : les adresses web deviennent des liens qui s'ouvrent, les e-mails
+/// et numéros de téléphone des liens qui se copient ; le reste est pris tel quel (aucune
+/// mise en forme Markdown venant du message).
 pub fn styled_body(text: &str) -> slint::StyledText {
-    // Sans adresse web, pas de Markdown à fabriquer ni à relire.
-    if find_url(text).is_none() {
+    // Sans lien, pas de Markdown à fabriquer ni à relire.
+    if next_link(text).is_none() {
         return slint::StyledText::from_plain_text(text);
     }
     slint::StyledText::from_markdown(&body_markdown(text)).unwrap_or_else(|_| slint::StyledText::from_plain_text(text))
@@ -282,13 +286,12 @@ fn body_markdown(text: &str) -> String {
                 out.push('\u{a0}');
             }
             let mut rest = trimmed;
-            while let Some((start, end)) = find_url(rest) {
+            while let Some((start, end, target)) = next_link(rest) {
                 escape_into(&mut out, &rest[..start]);
-                let url = &rest[start..end];
                 out.push('[');
-                escape_into(&mut out, url);
+                escape_into(&mut out, &rest[start..end]);
                 out.push_str("](<");
-                out.push_str(url);
+                out.push_str(&target);
                 out.push_str(">)");
                 rest = &rest[end..];
             }
@@ -298,6 +301,19 @@ fn body_markdown(text: &str) -> String {
         // Un paragraphe par ligne : les retours à la ligne du message sont gardés.
         .collect::<Vec<_>>()
         .join("\n\n")
+}
+
+/// Premier lien du texte : (début, fin) en octets et cible. Une adresse web passe avant un
+/// e-mail ou un numéro qui commence au même endroit ou plus loin (un @ dans une adresse).
+fn next_link(s: &str) -> Option<(usize, usize, String)> {
+    let url = find_url(s);
+    let contact = crate::codes::find_contact(s);
+    match (url, contact) {
+        (Some((a, b)), Some((c, _, _))) if a <= c => Some((a, b, s[a..b].to_string())),
+        (_, Some((c, d, v))) => Some((c, d, format!("{COPY_LINK}{v}"))),
+        (Some((a, b)), None) => Some((a, b, s[a..b].to_string())),
+        (None, None) => None,
+    }
 }
 
 fn escape_into(out: &mut String, s: &str) {
@@ -410,5 +426,11 @@ mod tests {
             let r = slint::StyledText::from_markdown(&md);
             assert!(r.is_ok(), "{t:?} -> {md:?} : {:?}", r.err());
         }
+        // E-mails et numéros : des liens qui copient, à côté d'une adresse web.
+        let md = body_markdown("Écrire à a.b@c.fr ou au 06 12 34 56 78, voir https://a.fr/x@y");
+        assert!(md.contains("](<rcstalk-copy:a.b@c.fr>)"), "{md}");
+        assert!(md.contains("](<rcstalk-copy:0612345678>)"), "{md}");
+        assert!(md.contains("](<https://a.fr/x@y>)"), "{md}");
+        assert!(slint::StyledText::from_markdown(&md).is_ok());
     }
 }

@@ -33,8 +33,10 @@ export struct MsgItem {
     time: string,
     // Date affichée au-dessus du premier message de chaque jour.
     day: string,
-    // Code à usage unique repéré dans un message reçu ("" : aucun).
+    // Code à usage unique repéré dans un message reçu ("" : aucun), et le même tel
+    // qu'affiché, en deux groupes (« 426 980 »).
     code: string,
+    code-shown: string,
 }
 
 export struct ContactItem {
@@ -190,6 +192,83 @@ component CodeButton inherits Rectangle {
             letter-spacing: root.copied ? 0px : 1px;
             color: Theme.dark ? Palette.foreground : Palette.accent-background;
             vertical-alignment: center;
+        }
+    }
+}
+
+// Pied d'une bulle qui contient un code à usage unique : le code en grand, bouton
+// « Copier » à droite, qui affiche « Copié » deux secondes après le clic.
+component CodeFooter inherits Rectangle {
+    in property <string> code;
+    in property <string> shown;
+    callback copy(string);
+    property <bool> copied;
+    property <color> ok: Theme.dark ? #6ccb5f : #0f7b0f;
+    background: Palette.background.with-alpha(0.30);
+    Timer {
+        interval: 2s;
+        running: root.copied;
+        triggered => { root.copied = false; }
+    }
+    VerticalLayout {
+        Rectangle {
+            height: 1px;
+            background: Palette.border;
+        }
+        HorizontalLayout {
+            padding-left: 11px;
+            padding-right: 6px;
+            padding-top: 6px;
+            padding-bottom: 6px;
+            spacing: 12px;
+            Text {
+                text: root.shown;
+                font-family: "Cascadia Mono";
+                font-size: 18px;
+                font-weight: 600;
+                letter-spacing: 2px;
+                color: Palette.alternate-foreground;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            Rectangle {
+                width: row.preferred-width;
+                height: 28px;
+                border-radius: 4px;
+                background: root.copied ? root.ok.with-alpha(0.16)
+                    : touch.pressed ? Palette.accent-background.with-alpha(0.30)
+                    : touch.has-hover ? Palette.accent-background.with-alpha(0.22)
+                    : Palette.accent-background.with-alpha(0.14);
+                accessible-role: button;
+                accessible-label: root.copied ? @tr("Copied") : @tr("Copy the code") + " " + root.code;
+                accessible-action-default => { root.copy(root.code); root.copied = true; }
+                touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        root.copy(root.code);
+                        root.copied = true;
+                    }
+                }
+                row := HorizontalLayout {
+                    padding-left: 9px;
+                    padding-right: 10px;
+                    spacing: 5px;
+                    Image {
+                        source: root.copied ? @image-url("icons/check.svg") : @image-url("icons/copy.svg");
+                        width: 14px;
+                        height: 14px;
+                        y: (parent.height - self.height) / 2;
+                        colorize: root.copied ? root.ok : Palette.accent-background;
+                    }
+                    Text {
+                        text: root.copied ? @tr("Copied") : @tr("Copy");
+                        font-size: 13px;
+                        font-weight: 600;
+                        color: root.copied ? root.ok : (Theme.dark ? Palette.accent-background : Palette.accent-background.darker(0.2));
+                        vertical-alignment: center;
+                    }
+                }
+            }
         }
     }
 }
@@ -581,7 +660,9 @@ component ChatPane inherits Rectangle {
                         }
                         if m.text != "": Rectangle {
                             border-radius: 8px;
+                            clip: m.code != "";
                             background: m.notice ? transparent : (m.ours ? Palette.accent-background : Palette.alternate-background);
+                            VerticalLayout {
                             HorizontalLayout {
                                 padding-left: 11px;
                                 padding-right: 11px;
@@ -622,12 +703,12 @@ component ChatPane inherits Rectangle {
                                     }
                                 }
                             }
-                        }
-                        if m.code != "": HorizontalLayout {
-                            alignment: start;
-                            CodeButton {
+                            // Code à usage unique : en pied de bulle, avec « Copier ».
+                            if m.code != "": CodeFooter {
                                 code: m.code;
+                                shown: m.code-shown;
                                 copy(c) => { root.copy-code(c); }
+                            }
                             }
                         }
                         if m.meta != "" || m.time != "": HorizontalLayout {

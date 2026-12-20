@@ -332,7 +332,10 @@ pub fn init(main: &MainWindow, cmd: UnboundedSender<Cmd>, settings: Settings) {
             }
         });
     });
-    main.on_chat_open_link(|l| media_open_link(l.as_str()));
+    main.on_chat_open_link(|l| {
+        let conv = with(|s| s.inline.clone()).flatten();
+        media_open_link(conv, l.as_str());
+    });
     main.on_copy_code(|c| media::copy_text(c.as_str()));
     main.on_chat_open_media(|id| {
         with(|s| {
@@ -935,7 +938,8 @@ impl State {
         w.on_load_older(move || {
             with(|s| s.load_older(&conv_id));
         });
-        w.on_open_link(|l| media_open_link(l.as_str()));
+        let conv_id = conv.id.clone();
+        w.on_open_link(move |l| media_open_link(Some(conv_id.clone()), l.as_str()));
         w.on_copy_code(|c| media::copy_text(c.as_str()));
         let conv_id = conv.id.clone();
         w.on_open_media(move |id| {
@@ -1322,6 +1326,18 @@ impl State {
     pub fn chat_info(&mut self, conv_id: &str, text: &str) {
         if let Some(chat) = self.chats.get(conv_id) {
             chat.set_info(&self.main, text);
+        }
+    }
+
+    /// Efface la ligne d'information si elle dit encore `text` (rien d'autre ne l'a remplacée).
+    fn clear_info_if(&mut self, conv_id: &str, text: &str) {
+        let Some(chat) = self.chats.get(conv_id) else { return };
+        let now = match &chat.view {
+            View::Window(w) => w.get_info(),
+            View::Main => self.main.get_chat_info(),
+        };
+        if now == text {
+            chat.set_info(&self.main, "");
         }
     }
 
@@ -2069,7 +2085,20 @@ fn decorate(chat: &mut Chat, item: &mut MsgItem) {
 
 /// Lien cliqué dans une bulle : seulement les adresses web, ouvertes hors du fil de
 /// l'interface (le navigateur peut mettre du temps à répondre).
-fn media_open_link(link: &str) {
+/// Lien cliqué dans une bulle : une adresse web s'ouvre, un e-mail ou un numéro se copie
+/// (« Copié : … » deux secondes sous la conversation).
+fn media_open_link(conv: Option<String>, link: &str) {
+    if let Some(value) = link.strip_prefix(media::COPY_LINK) {
+        media::copy_text(value);
+        if let Some(id) = conv {
+            let text = crate::i18n::trf("Copied: {}", &[&value]);
+            with(|s| s.chat_info(&id, &text));
+            slint::Timer::single_shot(Duration::from_secs(2), move || {
+                with(|s| s.clear_info_if(&id, &text));
+            });
+        }
+        return;
+    }
     if let Some(url) = media::web_url(link) {
         with(|s| {
             let _ = s.cmd.send(Cmd::OpenUrl(url));
@@ -2278,6 +2307,7 @@ fn msg_item(m: &Message, conv: &Conversation) -> MsgItem {
         // Remplis par label_rows, d'après les messages voisins.
         time: Default::default(),
         day: Default::default(),
+        code_shown: crate::codes::group(code.as_deref().unwrap_or_default()).into(),
         code: code.unwrap_or_default().into(),
     }
 }

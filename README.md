@@ -35,8 +35,9 @@ and RCS:
   style), with a pin button to keep a window on top. Right-click a conversation in the list
   to open it in its own window, pinned on top if you like; pinned windows come back where you
   left them.
-- **One-time codes**: a button under a received verification code (and in the alert) copies
-  it to the clipboard.
+- **One-time codes**: a received verification code shows in large digits at the bottom of its
+  message, with a Copy button (also in the alert). Email addresses and phone numbers in
+  messages are copied with a click.
 - The main window can stay on top too (pin button, Settings, or "Always on top" in the
   title bar menu).
 - Day separators and message times, sender names in groups, and selectable text.
@@ -129,6 +130,18 @@ rcstalk --demo [--dark] [--no-taskbar] [--shots <folder>]
 ```
 
 ## Changelog
+
+### 0.1.7 (2026-12-20)
+
+**Changed**
+
+- One-time codes now sit in the bubble itself: the code in large digits ("426 980") at the
+  bottom of the message, with a Copy button that briefly turns into "Copied".
+
+**Added**
+
+- Email addresses and phone numbers in messages can be clicked to copy them (phone numbers
+  without spaces, dots or dashes). "Copied: …" shows below the conversation for two seconds.
 
 ### 0.1.6 (2026-12-20)
 
