@@ -96,6 +96,9 @@ struct Chat {
     loading_older: bool,
     /// La première page est arrivée (les suivantes, après reconnexion, gardent le curseur).
     loaded: bool,
+    /// Rempli depuis la mémoire : la réponse du téléphone n'applique que ce qui a changé
+    /// (tout reconstruire faisait sauter la vue).
+    from_cache: bool,
     /// Libération d'une fenêtre de conversation fermée depuis un moment.
     release_timer: slint::Timer,
     /// Première pièce jointe de chaque message.
@@ -119,6 +122,7 @@ impl Chat {
             older: None,
             loading_older: false,
             loaded: false,
+            from_cache: false,
             release_timer: slint::Timer::default(),
             media: HashMap::new(),
             images: HashMap::new(),
@@ -926,6 +930,7 @@ impl State {
         w.set_typing(self.typing.contains_key(&conv.id));
         w.set_typing_label(typing_label(&conv).into());
         w.set_draft(self.drafts.remove(&conv.id).unwrap_or_default().into());
+        w.set_settled(false);
         // Une conversation épinglée revient à sa place, toujours au premier plan.
         let saved = self.settings.pinned_chats.get(&conv.id).copied();
         match saved.filter(|p| on_screen(&p.geometry)) {
@@ -1037,6 +1042,7 @@ impl State {
         self.inline = Some(id.clone());
         m.set_chat_has_older(false);
         m.set_chat_loading_older(false);
+        m.set_chat_settled(false);
         self.chats.insert(id.clone(), Chat::new(View::Main, conv, model));
         self.show_main();
         self.fill_from_cache(&id);
@@ -1147,6 +1153,7 @@ impl State {
         let Some(chat) = self.chats.get_mut(conv_id) else { return };
         let scale = chat.window(&self.main).scale_factor();
         upsert_batch(chat, &page.msgs, &self.cmd, scale);
+        chat.from_cache = true;
         chat.loaded = true;
         chat.older = page.older.clone();
         chat.show_older(&self.main);
@@ -1164,7 +1171,27 @@ impl State {
     }
 
     pub fn messages_loaded(&mut self, conv_id: &str, msgs: Vec<Message>, older: Option<Cursor>) {
+        // Vue remplie depuis la mémoire : seulement les messages nouveaux ou modifiés.
+        let changed: Option<Vec<Message>> = match (self.chats.get(conv_id), self.msg_cache.get(conv_id)) {
+            (Some(chat), Some(page)) if chat.from_cache => {
+                Some(msgs.iter().filter(|m| !page.msgs.contains(m)).cloned().collect())
+            }
+            _ => None,
+        };
         self.cache_page(conv_id, &msgs, &older);
+        if let Some(changed) = changed {
+            let Some(chat) = self.chats.get_mut(conv_id) else { return };
+            let scale = chat.window(&self.main).scale_factor();
+            let mut at_end = false;
+            for m in &changed {
+                at_end |= upsert_in_chat(chat, m, &self.cmd, scale);
+            }
+            if at_end {
+                scroll_later(chat, &self.main);
+            }
+            self.mark_read_looked_at();
+            return;
+        }
         let Some(chat) = self.chats.get_mut(conv_id) else { return };
         let scale = chat.window(&self.main).scale_factor();
         upsert_batch(chat, &msgs, &self.cmd, scale);

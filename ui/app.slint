@@ -440,6 +440,9 @@ component ChatPane inherits Rectangle {
     in property <int> older-tick;
     in-out property <string> draft;
     in-out property <bool> pinned;
+    // Faux à l'ouverture : les messages restent cachés jusqu'au premier défilement en bas,
+    // sinon le haut de la conversation apparaît une fraction de seconde.
+    in-out property <bool> settled: true;
 
     // Envoi d'un fichier en cours, etc. (texte discret, pas une erreur).
     in property <string> info;
@@ -478,6 +481,7 @@ component ChatPane inherits Rectangle {
 
     changed scroll-tick => {
         self.scroll-to-end();
+        root.settled = true;
     }
 
     changed older-tick => {
@@ -509,6 +513,7 @@ component ChatPane inherits Rectangle {
         // ScrollView plutôt que ListView : hauteur exacte des bulles, défilement fiable jusqu'en bas.
         lv := ScrollView {
             vertical-stretch: 1;
+            visible: root.settled;
             VerticalLayout {
                 padding-top: 6px;
                 padding-bottom: 6px;
@@ -1126,6 +1131,7 @@ export component MainWindow inherits Window {
     in property <bool> chat-loading-older;
     in property <int> chat-older-tick;
     in-out property <string> chat-draft;
+    in-out property <bool> chat-settled: true;
     in property <string> chat-info;
 
     // Nouvelle conversation.
@@ -1304,6 +1310,7 @@ export component MainWindow inherits Window {
             older-tick: root.chat-older-tick;
             info: root.chat-info;
             draft <=> root.chat-draft;
+            settled <=> root.chat-settled;
             send(t) => { root.chat-send(t); }
             back => { root.chat-back(); }
             detach => { root.chat-detach(); }
@@ -1421,6 +1428,7 @@ export component ChatWindow inherits Window {
     in property <int> older-tick;
     in-out property <string> draft;
     in-out property <bool> pinned;
+    in-out property <bool> settled: true;
     in property <string> info;
 
     callback send(string);
@@ -1462,6 +1470,7 @@ export component ChatWindow inherits Window {
         older-tick: root.older-tick;
         draft <=> root.draft;
         pinned <=> root.pinned;
+        settled <=> root.settled;
         info: root.info;
         send(t) => { root.send(t); }
         load-older => { root.load-older(); }

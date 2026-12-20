@@ -131,6 +131,15 @@ rcstalk --demo [--dark] [--no-taskbar] [--shots <folder>]
 
 ## Changelog
 
+### 0.1.9 (2026-12-20)
+
+**Fixed**
+
+- Opening a conversation briefly showed its oldest messages, then jumped to the newest (since
+  0.1.8). It now opens directly at the bottom.
+- When the phone answered, the whole conversation was rebuilt and flickered, even with nothing
+  new. Only new or changed messages are applied now.
+
 ### 0.1.8 (2026-12-20)
 
 **Changed**
