@@ -1,4 +1,5 @@
-//! Mode démonstration, pour les captures d'écran : `rcstalk --demo [--dark] [--shots DOSSIER]`.
+//! Mode démonstration, pour les captures d'écran : `rcstalk --demo [--dark] [--shots DOSSIER]`,
+//! ou les images d'une vidéo de présentation : `rcstalk --demo --dark --video DOSSIER`.
 //!
 //! Noms, numéros (555-01xx, réservés à la fiction), messages et images fictifs, en anglais ;
 //! aucune connexion au téléphone, aucun fichier de RCSTalk lu ou écrit. Avec `--shots`, chaque
@@ -59,14 +60,18 @@ pub fn spawn(mut rx: UnboundedReceiver<Cmd>) {
     });
 }
 
-/// Remplit la liste ; avec `shots`, enchaîne les vues et les enregistre.
-pub fn start(shots: Option<PathBuf>) {
+/// Remplit la liste ; avec `shots`, enchaîne les vues et les enregistre ; avec `video`, les
+/// vues d'une vidéo de présentation (fonctions récentes comprises).
+pub fn start(shots: Option<PathBuf>, video: Option<PathBuf>) {
     with(|s| {
         s.show_state("ready", "");
         s.set_conversations(conversations());
         s.set_typing("daniel", true);
         s.main.window().set_size(LogicalSize::new(280.0, 560.0));
     });
+    if let Some(dir) = video {
+        return start_video(dir);
+    }
     let Some(dir) = shots else { return };
     let _ = std::fs::create_dir_all(&dir);
     let steps: Vec<Box<dyn Fn(&mut State, &Path)>> = vec![
@@ -116,6 +121,78 @@ pub fn start(shots: Option<PathBuf>) {
         Box::new(|s, d| {
             if let Some(Chat { view: View::Window(w), .. }) = s.chats.get("climbing") {
                 shot(w.window(), d, "window");
+            }
+        }),
+        Box::new(|s, _| s.quit()),
+    ];
+    run_steps(std::rc::Rc::new(steps), 0, std::rc::Rc::new(dir));
+}
+
+/// Vues de la vidéo : liste, conversation, recherche, image collée, e-mail et numéro à copier,
+/// code à usage unique, alerte avec le code, fenêtre à part épinglée.
+fn start_video(dir: PathBuf) {
+    let _ = std::fs::create_dir_all(&dir);
+    let steps: Vec<Box<dyn Fn(&mut State, &Path)>> = vec![
+        Box::new(|s, d| shot(s.main.window(), d, "v01-list")),
+        Box::new(|s, _| s.open_chat("emma")),
+        Box::new(|s, d| shot(s.main.window(), d, "v02-conversation")),
+        Box::new(|s, _| {
+            s.main.set_chat_searching(true);
+            s.main.set_chat_search_text("lake".into());
+            s.search_changed("emma", "lake");
+        }),
+        Box::new(|s, d| shot(s.main.window(), d, "v03-search")),
+        Box::new(|s, _| {
+            s.main.set_chat_searching(false);
+            s.main.set_chat_search_text("".into());
+            s.search_close("emma");
+            // Comme un Ctrl+V d'image : aperçu à confirmer.
+            if let Ok(img) = image::load_from_memory(LAKE) {
+                let img = img.to_rgba8();
+                let (w, h) = (img.width() as usize, img.height() as usize);
+                let rgba = img.into_raw();
+                let preview = crate::media::preview(w, h, &rgba);
+                if let Some(chat) = s.chats.get_mut("emma") {
+                    chat.pending = Some((w, h, rgba));
+                    let label = crate::i18n::trf("Pasted image · {} × {}", &[&w, &h]);
+                    chat.set_pending_view(&s.main, Some((preview, label)));
+                }
+            }
+        }),
+        Box::new(|s, d| shot(s.main.window(), d, "v04-paste")),
+        Box::new(|s, _| {
+            s.cancel_pending("emma");
+            s.main.set_view("list".into());
+            s.open_chat("lucas");
+        }),
+        Box::new(|s, d| shot(s.main.window(), d, "v05-copy")),
+        Box::new(|s, _| {
+            s.main.set_view("list".into());
+            s.open_chat("bank");
+        }),
+        Box::new(|s, d| shot(s.main.window(), d, "v06-code")),
+        Box::new(|s, _| {
+            s.close_inline();
+            let m = msg("bank", "bank-new", "bank-p", 0, 0, Some("Northwind Bank: your sign-in code is 731590. It expires in 10 minutes. Never share it."), None);
+            let m = Message { timestamp: Timestamp::now(), ..m };
+            s.message_upserted(m, false);
+        }),
+        Box::new(|s, d| {
+            if let Some(a) = &s.alert {
+                shot(a.window(), d, "v07-alert");
+            }
+        }),
+        Box::new(|s, _| {
+            s.hide_alert();
+            s.detach_chat("climbing", true);
+            if let Some(Chat { view: View::Window(w), .. }) = s.chats.get("climbing") {
+                w.window().set_size(LogicalSize::new(260.0, 460.0));
+            }
+        }),
+        Box::new(|s, d| {
+            shot(s.main.window(), d, "v08-main");
+            if let Some(Chat { view: View::Window(w), .. }) = s.chats.get("climbing") {
+                shot(w.window(), d, "v08-window");
             }
         }),
         Box::new(|s, _| s.quit()),
@@ -182,6 +259,7 @@ fn conv(id: &str, name: &str, last: Timestamp, preview: &str, from_me: bool, unr
 
 fn conversations() -> Vec<Conversation> {
     vec![
+        conv("bank", "Northwind Bank", at(0, 12, 4), "Northwind Bank: your sign-in code is 482913. It expires in 10 minutes.", false, true, &[("bank-p", "Northwind Bank")]),
         conv("daniel", "Daniel Reyes", at(0, 11, 52), "Running 10 min late, save me a seat!", false, true, &[("daniel-p", "Daniel Reyes")]),
         conv("emma", "Emma Collins", at(0, 9, 21), "See you at 7! I'll bring the snacks", false, false, &[("emma-p", "Emma Collins")]),
         conv(
@@ -283,6 +361,18 @@ fn messages(conv: &str) -> Vec<Message> {
         "dental" => vec![
             msg(conv, "r1", "dental-p", 6, hm(9, 0), Some("Hello,\nYour appointment is on Tuesday at 10:30 AM.\nView or change it here: https://example.com/visits/SmYeZt3MxmoFs4stbhjpKR"), None),
             msg(conv, "r2", "dental-p", 5, hm(10, 0), Some("Reminder: appointment on Tuesday at 10:30 AM. Reply C to confirm."), None),
+        ],
+        // Code à usage unique (fictif).
+        "bank" => vec![
+            msg(conv, "b1", "bank-p", 3, hm(18, 30), Some("Northwind Bank: your sign-in code is 905217. It expires in 10 minutes. Never share it."), None),
+            msg(conv, "b2", "bank-p", 0, hm(12, 4), Some("Northwind Bank: your sign-in code is 482913. It expires in 10 minutes. Never share it."), None),
+        ],
+        // E-mail et numéro (555-01xx : réservés à la fiction) à copier d'un clic.
+        "lucas" => vec![
+            msg(conv, "l1", ME, 3, hm(13, 2), Some("Can you send me your new contact details?"), None),
+            msg(conv, "l2", "lucas-p", 3, hm(13, 10), Some("Sure! +1 555 010 0142, or lucas.martin@example.com"), None),
+            msg(conv, "l3", ME, 3, hm(13, 12), Some("Thanks, saved"), None),
+            msg(conv, "l4", "lucas-p", 3, hm(13, 30), Some("The slides look great, just sent my notes"), None),
         ],
         "olivia" => vec![
             msg(conv, "o1", ME, 1, hm(20, 50), Some("You should read Project Hail Mary next"), None),

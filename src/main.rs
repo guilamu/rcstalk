@@ -65,8 +65,8 @@ fn main() -> Result<(), slint::PlatformError> {
     ui::init(&main, cmd_tx, settings);
     if demo {
         ui::demo::spawn(cmd_rx);
-        let shots = args.iter().position(|a| a == "--shots").and_then(|i| args.get(i + 1)).map(Into::into);
-        ui::demo::start(shots);
+        let path_after = |opt: &str| args.iter().position(|a| a == opt).and_then(|i| args.get(i + 1)).map(Into::into);
+        ui::demo::start(path_after("--shots"), path_after("--video"));
     } else {
         backend::spawn(cmd_rx);
     }
