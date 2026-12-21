@@ -855,8 +855,8 @@ component ChatPane inherits Rectangle {
                                         : m.receipt == "read" ? @image-url("icons/receipt-read.svg")
                                         : @image-url("icons/receipt-delivered.svg");
                                     // Un rond (32×32) ou deux qui se chevauchent (50×32).
-                                    width: m.receipt == "sent" ? 16px : 25px;
-                                    height: 16px;
+                                    width: m.receipt == "sent" ? 13px : 20.3px;
+                                    height: 13px;
                                     colorize: m.receipt == "read" ? Palette.foreground : Theme.muted;
                                     accessible-role: image;
                                     accessible-label: m.receipt == "read" ? @tr("Read") : m.receipt == "delivered" ? @tr("Delivered") : @tr("Sent");
