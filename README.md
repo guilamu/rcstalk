@@ -2,7 +2,7 @@
 
 **A native, lightweight portable Windows client for your phone's SMS and RCS, in small windows inspired by Google Talk.**
 
-**Current version: v0.1.13** · [Download for Windows](https://github.com/guilamu/rcstalk/releases/latest) (portable .exe)
+**Current version: v0.1.14** · [Download for Windows](https://github.com/guilamu/rcstalk/releases/latest) (portable .exe)
 
 ![RCSTalk: conversation list, a conversation, a separate group window, a new conversation and an alert](captures/rcstalk.png)
 
@@ -108,7 +108,7 @@ Since v0.1.3, GitHub Actions builds each release from the source in this reposit
 your download is one of those builds, use the [GitHub CLI](https://cli.github.com):
 
 ```
-gh attestation verify rcstalk-0.1.13-windows-x64.zip --repo guilamu/rcstalk
+gh attestation verify rcstalk-0.1.14-windows-x64.zip --repo guilamu/rcstalk
 ```
 
 RCSTalk keeps its settings, encrypted session and session log in `%APPDATA%\RCSTalk`, and
@@ -133,6 +133,13 @@ rcstalk --demo [--dark] [--no-taskbar] [--shots <folder>]
 ```
 
 ## Changelog
+
+### 0.1.14 (2026-12-21)
+
+**Changed**
+
+- New status icons, easier to tell apart: a circled check when sent, two overlapping circled
+  checks when delivered, two filled circles when read.
 
 ### 0.1.13 (2026-12-20)
 
@@ -318,7 +325,7 @@ Releases are not signed yet. The plan is to apply for free code signing provided
 
 ## Status and disclaimer
 
-RCSTalk is an early, personal project (v0.1.13). It relies on an unofficial,
+RCSTalk is an early, personal project (v0.1.14). It relies on an unofficial,
 reverse-engineered protocol that Google may change at any time. It is **not affiliated
 with or endorsed by Google**. Google Talk, Google Messages and Android are trademarks
 of Google LLC. Use at your own risk.
