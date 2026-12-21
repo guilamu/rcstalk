@@ -854,11 +854,11 @@ component ChatPane inherits Rectangle {
                                     source: m.receipt == "sent" ? @image-url("icons/receipt-sent.svg")
                                         : m.receipt == "read" ? @image-url("icons/receipt-read.svg")
                                         : @image-url("icons/receipt-delivered.svg");
-                                    // Un rond (32×32) ou deux qui se chevauchent (51,2×32), comme sur
-                                    // la planche de test. Tailles en pixels entiers (15 et 24 px) :
-                                    // pas de flou à la mise à l'échelle.
-                                    width: m.receipt == "sent" ? 15px : 24px;
-                                    height: 15px;
+                                    // Un rond ou deux qui se chevauchent, comme sur la planche de test,
+                                    // avec une marge d'une unité autour (sinon le bas des ronds était
+                                    // coupé à 125 %). 16 px : 20 pixels entiers à 125 %, 32 à 200 %.
+                                    width: m.receipt == "sent" ? 16px : 25px;
+                                    height: 16px;
                                     colorize: m.receipt == "read" ? Palette.foreground : Theme.muted;
                                     accessible-role: image;
                                     accessible-label: m.receipt == "read" ? @tr("Read") : m.receipt == "delivered" ? @tr("Delivered") : @tr("Sent");
