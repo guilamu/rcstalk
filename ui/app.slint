@@ -48,6 +48,9 @@ export struct MsgItem {
     // Nos messages : "sent" (une coche), "delivered" (deux coches), "read" (deux coches
     // claires), "" (rien : en cours, échec, ou message reçu).
     receipt: string,
+    // Texte suivi de lettres jamais dessinées, de la largeur de l'heure et des coches : sa
+    // taille est celle de la bulle qui les contient (vide sans heure).
+    room: styled-text,
     // Adresses web du message, une par ligne (« Copier le lien »), et s'il y en a plusieurs.
     link: string,
     many-links: bool,
@@ -107,6 +110,42 @@ component Separator inherits Rectangle {
 component Muted inherits Text {
     font-size: 12px;
     color: Theme.muted;
+}
+
+// Heure d'un message et, pour les nôtres, coches : envoyé, une ; distribué, deux ; lu, deux
+// pleines. Même taille que `room` dans ui.rs (TIME_ROOM, TIME_ROOM_RECEIPT).
+component TimeStamp inherits Rectangle {
+    in property <string> time;
+    in property <string> receipt;
+    // Couleur du texte de la bulle ; l'heure et les coches non lues sont atténuées.
+    in property <brush> ink: Palette.foreground;
+    in property <float> faded: 0.70;
+    width: row.preferred-width;
+    height: row.preferred-height;
+    row := HorizontalLayout {
+        spacing: 4px;
+        Text {
+            text: root.time;
+            font-size: 11px;
+            color: root.ink.with-alpha(root.faded);
+            vertical-alignment: center;
+        }
+        if root.receipt != "": VerticalLayout {
+            alignment: center;
+            Image {
+                source: root.receipt == "sent" ? @image-url("icons/receipt-sent.svg")
+                    : root.receipt == "read" ? @image-url("icons/receipt-read.svg")
+                    : @image-url("icons/receipt-delivered.svg");
+                // Marge d'une unité autour du dessin (sinon le bas des ronds était coupé à
+                // 125 %). 12 px : 15 pixels entiers à 125 %, 18 à 150 %.
+                width: root.receipt == "sent" ? 12px : 18.75px;
+                height: 12px;
+                colorize: root.receipt == "read" ? root.ink : root.ink.with-alpha(root.faded);
+                accessible-role: image;
+                accessible-label: root.receipt == "read" ? @tr("Read") : root.receipt == "delivered" ? @tr("Delivered") : @tr("Sent");
+            }
+        }
+    }
 }
 
 component Avatar inherits Rectangle {
@@ -916,7 +955,9 @@ component ChatPane inherits Rectangle {
                     padding-top: 3px;
                     padding-bottom: 3px;
                     alignment: m.notice ? center : (m.ours ? end : start);
-                    VerticalLayout {
+                    col := VerticalLayout {
+                        // L'heure ne tient pas dans la bulle : image trop étroite, message vide.
+                        property <bool> time-below: m.text == "" && (m.kind == "image" ? m.img-w < 110px : m.kind != "file");
                         spacing: 3px;
                         max-width: lv.visible-width * 0.8;
                         // Image : un clic l'ouvre ; bouton « Enregistrer » dans le coin.
@@ -963,6 +1004,24 @@ component ChatPane inherits Rectangle {
                                     icon: @image-url("icons/save.svg");
                                     label: @tr("Save");
                                     clicked => { root.save-media(m.id); }
+                                }
+                            }
+                            // Heure sur l'image, dans l'autre coin que « Enregistrer » (sous
+                            // l'image si elle est trop étroite pour les deux).
+                            if m.time != "" && !col.time-below && m.text == "": Rectangle {
+                                x: 6px;
+                                y: parent.height - self.height - 6px;
+                                width: on-image.width + 14px;
+                                height: on-image.height + 4px;
+                                border-radius: self.height / 2;
+                                background: #000000a6;
+                                on-image := TimeStamp {
+                                    x: 7px;
+                                    y: 2px;
+                                    time: m.time;
+                                    receipt: m.receipt;
+                                    ink: white;
+                                    faded: 0.85;
                                 }
                             }
                             MediaMenu {
@@ -1029,6 +1088,15 @@ component ChatPane inherits Rectangle {
                                         }
                                     }
                                 }
+                                if m.time != "" && m.text == "": VerticalLayout {
+                                    alignment: center;
+                                    TimeStamp {
+                                        time: m.time;
+                                        receipt: m.receipt;
+                                        ink: m.ours ? Palette.accent-foreground : Palette.alternate-foreground;
+                                        faded: m.ours ? 0.80 : 0.70;
+                                    }
+                                }
                                 IconButton {
                                     width: 28px;
                                     height: 28px;
@@ -1077,9 +1145,19 @@ component ChatPane inherits Rectangle {
                                 // longs messages qui contiennent une adresse web). Hors mise en page,
                                 // elle suit la largeur réelle : le Rectangle a donc une taille
                                 // explicite, largeur choisie puis hauteur calculée pour elle.
+                                // Avec l'heure, c'est `room` (texte + place de l'heure) qui donne
+                                // la taille : l'heure tient au bout de la dernière ligne, ou
+                                // passe sur une ligne de plus.
                                 if !m.notice: Rectangle {
-                                    width: min(st.preferred-width, lv.visible-width * 0.8 - 22px);
-                                    height: st.preferred-height;
+                                    width: min(max(st.preferred-width, room.preferred-width), lv.visible-width * 0.8 - 22px);
+                                    height: max(st.preferred-height, m.time != "" ? room.preferred-height : 0px);
+                                    room := StyledText {
+                                        x: 0;
+                                        y: 0;
+                                        width: parent.width;
+                                        text: m.room;
+                                        visible: false;
+                                    }
                                     st := StyledText {
                                     x: 0;
                                     y: 0;
@@ -1092,6 +1170,14 @@ component ChatPane inherits Rectangle {
                                     selection-background-color: m.ours ? Palette.accent-foreground.with-alpha(0.35) : Palette.accent-background;
                                     selection-foreground-color: Palette.accent-foreground;
                                     link-clicked(l) => { root.open-link(l); }
+                                    }
+                                    if m.time != "": TimeStamp {
+                                        x: parent.width - self.width;
+                                        y: parent.height - self.height;
+                                        time: m.time;
+                                        receipt: m.receipt;
+                                        ink: m.ours ? Palette.accent-foreground : Palette.alternate-foreground;
+                                        faded: m.ours ? 0.80 : 0.70;
                                     }
                                     // Marges de la bulle comprises.
                                     TextMenu {
@@ -1122,30 +1208,18 @@ component ChatPane inherits Rectangle {
                             }
                             }
                         }
-                        if m.meta != "" || m.time != "": HorizontalLayout {
+                        // Sous la bulle : « Envoi… », échec, ou auteur dans un groupe.
+                        if m.meta != "" || (m.time != "" && col.time-below): HorizontalLayout {
                             alignment: m.ours ? end : start;
                             spacing: 6px;
                             if m.meta != "": Muted {
                                 text: m.meta;
                             }
-                            if m.time != "": Muted {
-                                text: m.time;
-                            }
-                            // Envoyé : une coche ; distribué : deux ; lu : deux, claires.
-                            if m.time != "" && m.receipt != "": VerticalLayout {
+                            if m.time != "" && col.time-below: VerticalLayout {
                                 alignment: center;
-                                Image {
-                                    source: m.receipt == "sent" ? @image-url("icons/receipt-sent.svg")
-                                        : m.receipt == "read" ? @image-url("icons/receipt-read.svg")
-                                        : @image-url("icons/receipt-delivered.svg");
-                                    // Un rond ou deux qui se chevauchent, comme sur la planche de test,
-                                    // avec une marge d'une unité autour (sinon le bas des ronds était
-                                    // coupé à 125 %). 16 px : 20 pixels entiers à 125 %, 32 à 200 %.
-                                    width: m.receipt == "sent" ? 16px : 25px;
-                                    height: 16px;
-                                    colorize: m.receipt == "read" ? Palette.foreground : Theme.muted;
-                                    accessible-role: image;
-                                    accessible-label: m.receipt == "read" ? @tr("Read") : m.receipt == "delivered" ? @tr("Delivered") : @tr("Sent");
+                                TimeStamp {
+                                    time: m.time;
+                                    receipt: m.receipt;
                                 }
                             }
                         }

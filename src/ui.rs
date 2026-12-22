@@ -2828,8 +2828,7 @@ fn upsert_batch(chat: &mut Chat, msgs: &[Message], cmd: &UnboundedSender<Cmd>, s
         let prev = i.checked_sub(1).map(|p| chat.keys[p].0);
         let next = items.get(i + 1).map(|nx| (chat.keys[i + 1].0, nx));
         let (day, time) = labels(chat.keys[i].0, &items[i], prev, next, today);
-        items[i].day = day.into();
-        items[i].time = time.into();
+        set_labels(&mut items[i], day, time);
     }
     chat.model.set_vec(items);
 }
@@ -2944,7 +2943,7 @@ fn web_search(copied: bool) {
 }
 
 /// Deux messages plus proches que ce délai, du même côté, forment une suite : l'heure
-/// ne s'affiche que sous le dernier.
+/// ne s'affiche que dans le dernier.
 const TIME_RUN_MICROS: i64 = 5 * 60 * 1_000_000;
 
 /// Recalcule l'heure et la date des lignes données (elles dépendent des voisines).
@@ -2957,14 +2956,31 @@ fn label_rows(chat: &Chat, rows: std::ops::Range<usize>) {
         let next = chat.model.row_data(i + 1).map(|nx| (chat.keys[i + 1].0, nx));
         let (day, time) = labels(chat.keys[i].0, &item, prev, next.as_ref().map(|(t, nx)| (*t, nx)), today);
         if item.day != day.as_str() || item.time != time.as_str() {
-            item.day = day.into();
-            item.time = time.into();
+            set_labels(&mut item, day, time);
             chat.model.set_row_data(i, item);
         }
     }
 }
 
-/// Date (au-dessus du premier message du jour) et heure (sous le dernier d'une suite)
+/// Place de l'heure au bout du texte, en lettres (jamais dessinées ni copiées) : « 21:54 »
+/// seule, ou avec les coches. Des lettres et non des espaces, qui ne comptent pas en fin de
+/// ligne, ni des chiffres, qui allongeraient un numéro de téléphone.
+const TIME_ROOM: &str = " nnnn";
+const TIME_ROOM_RECEIPT: &str = " nnnnnnn";
+
+/// Pose la date et l'heure d'une ligne, avec la place de l'heure dans la bulle.
+fn set_labels(item: &mut MsgItem, day: String, time: String) {
+    item.room = if time.is_empty() || item.text.is_empty() {
+        Default::default()
+    } else {
+        let room = if item.receipt.is_empty() { TIME_ROOM } else { TIME_ROOM_RECEIPT };
+        media::styled_body(&format!("{}{room}", item.text))
+    };
+    item.day = day.into();
+    item.time = time.into();
+}
+
+/// Date (au-dessus du premier message du jour) et heure (dans le dernier d'une suite)
 /// d'un message, d'après l'horodatage du précédent et le suivant.
 fn labels(
     ts: i64,
@@ -3162,6 +3178,7 @@ fn msg_item(m: &Message, conv: &Conversation) -> MsgItem {
         // Remplis par label_rows, d'après les messages voisins.
         time: Default::default(),
         day: Default::default(),
+        room: Default::default(),
         code_shown: crate::codes::group(code.as_deref().unwrap_or_default()).into(),
         code: code.unwrap_or_default().into(),
         hit: false,
@@ -3294,6 +3311,23 @@ mod tests {
         reversed[3].preview = "neuf".into();
         sync_rows(&model, reversed.clone());
         assert_eq!(model.row_data(3), Some(row("296", "neuf")));
+    }
+
+    #[test]
+    fn place_de_l_heure() {
+        let mut item = MsgItem { text: "Hi".into(), ..Default::default() };
+        set_labels(&mut item, String::new(), "21:54".into());
+        assert_eq!(item.room, media::styled_body("Hi nnnn"));
+        // Nos messages : place des coches en plus.
+        item.receipt = "sent".into();
+        set_labels(&mut item, String::new(), "21:54".into());
+        assert_eq!(item.room, media::styled_body("Hi nnnnnnn"));
+        // Sans heure, ou sans texte (image seule) : rien.
+        set_labels(&mut item, String::new(), String::new());
+        assert_eq!(item.room, slint::StyledText::default());
+        let mut image = MsgItem::default();
+        set_labels(&mut image, String::new(), "21:54".into());
+        assert_eq!(image.room, slint::StyledText::default());
     }
 
     #[test]

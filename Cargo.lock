@@ -4952,7 +4952,7 @@ dependencies = [
 
 [[package]]
 name = "rcstalk"
-version = "0.1.22"
+version = "0.1.23"
 dependencies = [
  "arboard",
  "chrono",

@@ -137,6 +137,13 @@ rcstalk --demo [--dark] [--no-taskbar] [--shots <folder>]
 
 ## Changelog
 
+### 0.1.23 (2026-12-22)
+
+**Changed**
+
+- The time and the sent / delivered / read ticks are inside the message bubble, at the bottom right,
+  and the ticks are smaller. On a picture without text, the time is shown on the picture.
+
 ### 0.1.22 (2026-12-22)
 
 **Changed**
@@ -395,7 +402,7 @@ Releases are not signed yet. The plan is to apply for free code signing provided
 
 ## Status and disclaimer
 
-RCSTalk is an early, personal project (v0.1.22). It relies on an unofficial,
+RCSTalk is an early, personal project (v0.1.23). It relies on an unofficial,
 reverse-engineered protocol that Google may change at any time. It is **not affiliated
 with or endorsed by Google**. Google Talk, Google Messages and Android are trademarks
 of Google LLC. Use at your own risk.
