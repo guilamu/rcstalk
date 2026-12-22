@@ -173,5 +173,11 @@
   {"en":"{} matches","fr":"{} résultats","es":"{} resultados"},
   {"en":"Read","fr":"Lu","es":"Leído"},
   {"en":"Delivered","fr":"Distribué","es":"Entregado"},
-  {"en":"Sent","fr":"Envoyé","es":"Enviado"}
+  {"en":"Sent","fr":"Envoyé","es":"Enviado"},
+  {"en":"Clear search","fr":"Effacer la recherche","es":"Borrar la búsqueda"},
+  {"en":"Undo","fr":"Annuler","es":"Deshacer"},
+  {"en":"Redo","fr":"Rétablir","es":"Rehacer"},
+  {"en":"Cut","fr":"Couper","es":"Cortar"},
+  {"en":"Paste","fr":"Coller","es":"Pegar"},
+  {"en":"Select All","fr":"Tout sélectionner","es":"Seleccionar todo"}
 ]

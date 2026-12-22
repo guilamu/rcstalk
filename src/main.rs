@@ -21,6 +21,20 @@ const DEFAULT_LOGS: &str = "warn,gmessages_proto=debug";
 #[cfg(not(debug_assertions))]
 const DEFAULT_LOGS: &str = "warn";
 
+/// `Targets` lit RUST_LOG (« module=niveau,… ») comme `EnvFilter`, mais sans embarquer un
+/// moteur d'expressions régulières.
+fn start_logs() {
+    use tracing_subscriber::{filter::Targets, layer::SubscriberExt, util::SubscriberInitExt};
+    let filter: Targets = std::env::var("RUST_LOG")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or_else(|| DEFAULT_LOGS.parse().unwrap_or_default());
+    tracing_subscriber::registry()
+        .with(tracing_subscriber::fmt::layer().with_writer(std::io::stderr))
+        .with(filter)
+        .init();
+}
+
 fn main() -> Result<(), slint::PlatformError> {
     // Processus fils de la connexion Google : rien d'autre ne doit écrire sur la sortie.
     for a in std::env::args() {
@@ -44,13 +58,7 @@ fn main() -> Result<(), slint::PlatformError> {
         media::clear_temp_files();
     }
 
-    tracing_subscriber::fmt()
-        .with_writer(std::io::stderr)
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| DEFAULT_LOGS.into()),
-        )
-        .init();
+    start_logs();
 
     let settings = if demo {
         let has = |opt: &str| args.iter().any(|a| a == opt);

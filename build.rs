@@ -5,6 +5,27 @@ fn main() {
         .with_default_translation_context(slint_build::DefaultTranslationContext::None);
     slint_build::compile_with_config("ui/app.slint", config).expect("compilation de l'interface");
     exe_icon();
+    tray_icon();
+}
+
+/// Icône près de l'horloge, dessinée ici une fois pour toutes : 32×32, RVBA non prémultiplié.
+fn tray_icon() {
+    const N: u32 = 32;
+    let data = std::fs::read("ui/icons/app.svg").expect("icône SVG");
+    let tree = resvg::usvg::Tree::from_data(&data, &resvg::usvg::Options::default()).expect("SVG lisible");
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(N, N).expect("image");
+    let s = N as f32 / tree.size().width().max(tree.size().height());
+    resvg::render(&tree, resvg::tiny_skia::Transform::from_scale(s, s), &mut pixmap.as_mut());
+    let rgba: Vec<u8> = pixmap
+        .pixels()
+        .iter()
+        .flat_map(|p| {
+            let c = p.demultiply();
+            [c.red(), c.green(), c.blue(), c.alpha()]
+        })
+        .collect();
+    let out = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("tray.rgba");
+    std::fs::write(out, rgba).expect("écriture de l'icône");
 }
 
 /// Icône de l'exécutable (Explorateur, épinglage, démarrage) : ui/icons/app.svg dessinée
@@ -63,6 +84,19 @@ fn po_files() -> std::path::PathBuf {
     println!("cargo:rerun-if-changed={SRC}");
     let table: Vec<std::collections::HashMap<String, String>> =
         serde_json::from_str(&std::fs::read_to_string(SRC).expect("textes.json")).expect("textes.json lisible");
+    // Textes Rust : table triée, lue telle quelle par src/i18n.rs (rien à préparer au lancement).
+    let mut rows: std::collections::BTreeMap<&str, [&str; 2]> = Default::default();
+    for e in &table {
+        if let (Some(en), Some(fr), Some(es)) = (e.get("en"), e.get("fr"), e.get("es")) {
+            rows.insert(en, [fr, es]);
+        }
+    }
+    let rows: Vec<_> = rows.into_iter().collect();
+    std::fs::write(
+        std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("i18n.in"),
+        format!("&{rows:?}"),
+    )
+    .expect("écriture des textes");
     let q = |s: &str| format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""));
     let root = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("i18n");
     for lang in ["fr", "es"] {

@@ -26,7 +26,7 @@ pub struct Tray {
 /// pastille rouge en haut à droite s'il y a des non-lus.
 fn draw(monochrome: bool, dot: bool) -> Icon {
     const N: u32 = 32;
-    let mut rgba = render_app_icon(N);
+    let mut rgba = APP_ICON.to_vec();
     if monochrome {
         // Foncée sur une barre des tâches claire, blanche sur une barre sombre.
         let v = if crate::win::taskbar_light() { 32 } else { 255 };
@@ -77,25 +77,8 @@ fn draw(monochrome: bool, dot: bool) -> Icon {
     Icon::from_rgba(rgba, N, N).expect("icône")
 }
 
-/// L'icône SVG de l'application, en RVBA non prémultiplié, `n`×`n` pixels.
-fn render_app_icon(n: u32) -> Vec<u8> {
-    let tree = resvg::usvg::Tree::from_data(
-        include_bytes!("../ui/icons/app.svg"),
-        &resvg::usvg::Options::default(),
-    )
-    .expect("icône SVG");
-    let mut pixmap = resvg::tiny_skia::Pixmap::new(n, n).expect("image");
-    let s = n as f32 / tree.size().width().max(tree.size().height());
-    resvg::render(&tree, resvg::tiny_skia::Transform::from_scale(s, s), &mut pixmap.as_mut());
-    pixmap
-        .pixels()
-        .iter()
-        .flat_map(|p| {
-            let c = p.demultiply();
-            [c.red(), c.green(), c.blue(), c.alpha()]
-        })
-        .collect()
-}
+/// L'icône de l'application, en RVBA non prémultiplié, 32×32 (dessinée par build.rs).
+const APP_ICON: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/tray.rgba"));
 
 impl Tray {
     pub fn new(monochrome: bool, dot: bool) -> Option<Tray> {
@@ -168,7 +151,7 @@ impl Tray {
 mod tests {
     #[test]
     fn icone_dessinee() {
-        let px = super::render_app_icon(32);
+        let px = super::APP_ICON;
         assert_eq!(px.len(), 32 * 32 * 4);
         let opaques = px.chunks_exact(4).filter(|p| p[3] > 200).count();
         assert!(opaques > 200, "icône presque vide : {opaques} pixels opaques");

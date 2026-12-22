@@ -16,6 +16,10 @@ const KEYWORDS: &[&str] = &[
 /// soit ni une date, ni une heure, ni un montant, ni un morceau de numéro de téléphone.
 /// S'il y en a plusieurs, c'est le plus proche d'un mot annonciateur qui est retenu.
 pub fn find_code(text: &str) -> Option<String> {
+    // La plupart des messages : pas assez de chiffres, rien à analyser.
+    if digits_in(text) < 4 {
+        return None;
+    }
     let chars: Vec<char> = text.chars().map(fold).collect();
     let lower: String = chars.iter().collect();
     // Positions (en caractères) des mots annonciateurs.
@@ -63,6 +67,10 @@ pub fn group(code: &str) -> String {
 /// Premier e-mail ou numéro de téléphone de `s` : (début, fin) en octets, et la valeur à
 /// copier (le numéro sans espaces, points, tirets ni parenthèses).
 pub fn find_contact(s: &str) -> Option<(usize, usize, String)> {
+    // Ni arobase, ni les 9 chiffres du plus court des numéros : rien à analyser.
+    if !s.contains('@') && digits_in(s) < 9 {
+        return None;
+    }
     let chars: Vec<(usize, char)> = s.char_indices().collect();
     let byte_end = |k: usize| chars.get(k).map_or(s.len(), |&(b, _)| b);
     let mut i = 0;
@@ -91,6 +99,10 @@ pub fn find_contact(s: &str) -> Option<(usize, usize, String)> {
         i += 1;
     }
     None
+}
+
+fn digits_in(s: &str) -> usize {
+    s.bytes().filter(u8::is_ascii_digit).count()
 }
 
 fn is_local(c: char) -> bool {

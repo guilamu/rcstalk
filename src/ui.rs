@@ -81,7 +81,7 @@ impl Thumb {
             let k = target / self.w;
             let pw = ((self.src.width() as f32 * k).round() as u32).max(1);
             let ph = ((self.src.height() as f32 * k).round() as u32).max(1);
-            match image::RgbaImage::from_raw(self.src.width(), self.src.height(), self.src.as_bytes().to_vec()) {
+            match image::ImageBuffer::<image::Rgba<u8>, &[u8]>::from_raw(self.src.width(), self.src.height(), self.src.as_bytes()) {
                 Some(src) => {
                     let small = image::imageops::resize(&src, pw, ph, image::imageops::FilterType::Triangle);
                     Image::from_rgba8(slint::SharedPixelBuffer::clone_from_slice(small.as_raw(), pw, ph))
@@ -185,6 +185,21 @@ impl Chat {
                 row.current = current;
                 self.model.set_row_data(i, row);
             }
+        }
+    }
+    /// Change le résultat montré, sans rechercher à nouveau : seules les lignes de l'ancien
+    /// et du nouveau changent.
+    fn show_hit(&mut self, id: Option<String>) {
+        for i in 0..self.model.row_count() {
+            let Some(mut row) = self.model.row_data(i) else { continue };
+            let current = row.hit && id.as_deref() == Some(row.id.as_str());
+            if row.current != current {
+                row.current = current;
+                self.model.set_row_data(i, row);
+            }
+        }
+        if let Some(s) = self.search.as_mut() {
+            s.cur = id;
         }
     }
     /// « 2 sur 5 », « Aucun résultat »… et le bouton pour remonter plus loin.
@@ -662,6 +677,35 @@ pub fn init(main: &MainWindow, cmd: UnboundedSender<Cmd>, settings: Settings) {
     }
 }
 
+/// Amène la liste affichée à `items` en ne touchant que les lignes qui changent : une
+/// conversation qui remonte est déplacée, les autres lignes gardent leur élément à l'écran
+/// (rien n'est recréé ni redessiné pour elles). Trop de différences : tout est remplacé.
+fn sync_rows(model: &VecModel<ConvItem>, items: Vec<ConvItem>) {
+    const MOVES_MAX: usize = 24;
+    let mut ids: Vec<slint::SharedString> = model.iter().map(|r| r.id).collect();
+    let mut moves = 0;
+    for (i, item) in items.iter().enumerate() {
+        if ids.get(i) != Some(&item.id) {
+            moves += 1;
+            if moves > MOVES_MAX {
+                model.set_vec(items);
+                return;
+            }
+            if let Some(j) = ids.iter().skip(i).position(|id| *id == item.id).map(|j| j + i) {
+                ids.remove(j);
+                model.remove(j);
+            }
+            ids.insert(i, item.id.clone());
+            model.insert(i, item.clone());
+        } else if model.row_data(i).as_ref() != Some(item) {
+            model.set_row_data(i, item.clone());
+        }
+    }
+    while model.row_count() > items.len() {
+        model.remove(model.row_count() - 1);
+    }
+}
+
 /// Position et taille actuelles d'une fenêtre.
 fn geometry_of(w: &slint::Window) -> Geometry {
     let p = w.position();
@@ -956,7 +1000,7 @@ impl State {
                 typing: self.typing.contains_key(&c.id),
             })
             .collect();
-        self.conv_model.set_vec(items);
+        sync_rows(&self.conv_model, items);
         self.update_tray();
     }
 
@@ -1432,6 +1476,9 @@ impl State {
                     chat.model.remove(i);
                     label_rows(chat, i.saturating_sub(1)..i + 1);
                 }
+                chat.media.remove(id);
+                chat.images.remove(id);
+                chat.requested.remove(id);
             }
             let mut at_end = false;
             for m in &changed {
@@ -1693,10 +1740,7 @@ impl State {
         });
         chat.apply_search();
         let newest = chat.search_hits().last().and_then(|&i| chat.model.row_data(i)).map(|r| r.id.to_string());
-        if let Some(s) = chat.search.as_mut() {
-            s.cur = newest;
-        }
-        chat.apply_search();
+        chat.show_hit(newest);
         chat.show_search_status(&self.main);
     }
 
@@ -1726,10 +1770,7 @@ impl State {
         };
         match next {
             Some(id) => {
-                if let Some(s) = chat.search.as_mut() {
-                    s.cur = Some(id);
-                }
-                chat.apply_search();
+                chat.show_hit(Some(id));
                 chat.show_search_status(&self.main);
             }
             // Plus rien de plus ancien dans ce qui est chargé : on remonte.
@@ -1781,9 +1822,8 @@ impl State {
             let id = chat.model.row_data(hits[found - 1]).map(|r| r.id.to_string());
             if let Some(s) = chat.search.as_mut() {
                 s.seeking = false;
-                s.cur = id;
             }
-            chat.apply_search();
+            chat.show_hit(id);
             chat.show_search_status(&self.main);
             return;
         }
@@ -2949,6 +2989,30 @@ fn short_date(d: chrono::NaiveDate, today: chrono::NaiveDate) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn liste_par_difference() {
+        let row = |id: &str, preview: &str| ConvItem { id: id.into(), preview: preview.into(), ..Default::default() };
+        let rows = |s: &str| s.chars().map(|c| row(&c.to_string(), "")).collect::<Vec<_>>();
+        let model = VecModel::default();
+        // Remplissage, conversation qui remonte, retrait, ajout, inversion, filtre, liste vide.
+        for wanted in ["abcdef", "dabcef", "dabef", "xdabef", "febadx", "b", "febadx", ""] {
+            sync_rows(&model, rows(wanted));
+            assert_eq!(model.iter().collect::<Vec<_>>(), rows(wanted), "{wanted}");
+        }
+        // Bien plus de différences que MOVES_MAX, dans les deux sens.
+        let many: Vec<_> = (0..300).map(|n| row(&n.to_string(), "")).collect();
+        sync_rows(&model, many.clone());
+        assert_eq!(model.iter().collect::<Vec<_>>(), many);
+        let mut reversed = many.clone();
+        reversed.reverse();
+        sync_rows(&model, reversed.clone());
+        assert_eq!(model.iter().collect::<Vec<_>>(), reversed);
+        // Même ordre, texte changé.
+        reversed[3].preview = "neuf".into();
+        sync_rows(&model, reversed.clone());
+        assert_eq!(model.row_data(3), Some(row("296", "neuf")));
+    }
 
     #[test]
     fn dates_courtes() {

@@ -1,6 +1,6 @@
 [package]
 name = "rcstalk"
-version = "0.1.18"
+version = "0.1.19"
 edition = "2024"
 license = "AGPL-3.0-only"
 default-run = "rcstalk"
@@ -17,8 +17,9 @@ slint = { version = "1", default-features = false, features = ["std", "compat-1-
 tokio = { version = "1", features = ["rt", "macros", "sync", "time", "process", "fs"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 dirs = "6"
-tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tracing = { version = "0.1", features = ["release_max_level_debug"] }
+# Sans « env-filter » : il embarque un moteur d'expressions régulières (voir main.rs).
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
 wry = "0.58.2"
 tao = "0.38.0"
 serde_json = "1.0.157"
@@ -27,7 +28,6 @@ windows-sys = { version = "0.101.0", features = ["Win32_Security_Cryptography", 
 serde = { version = "1.0.230", features = ["derive"] }
 tray-icon = "0.28.0"
 raw-window-handle = "0.6"
-resvg = "0.49"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp", "bmp"] }
 arboard = "3"
 rfd = "0.18.0"
@@ -39,9 +39,64 @@ slint-build = "1"
 winresource = "0.1.34"
 
 [profile.release]
-opt-level = 3
+# Code compact partout (exécutable plus petit, moins de pages lues au lancement), sauf dans
+# les boucles de dessin, d'images et de chiffrement, listées plus bas, compilées pour la vitesse.
+opt-level = "s"
 # LTO complète et une seule unité de compilation : exécutable plus petit et plus rapide,
 # compilation plus longue (environ 2 min).
 lto = "fat"
 codegen-units = 1
 strip = true
+
+# (Le rendu est générique : son code est produit dans i-slint-backend-winit.)
+[profile.release.package.i-slint-renderer-software]
+opt-level = 3
+[profile.release.package.i-slint-backend-winit]
+opt-level = 3
+[profile.release.package.softbuffer]
+opt-level = 3
+[profile.release.package.swash]
+opt-level = 3
+[profile.release.package.zeno]
+opt-level = 3
+[profile.release.package.tiny-skia]
+opt-level = 3
+[profile.release.package.tiny-skia-path]
+opt-level = 3
+[profile.release.package.resvg]
+opt-level = 3
+[profile.release.package.image]
+opt-level = 3
+[profile.release.package.image-webp]
+opt-level = 3
+[profile.release.package.zune-jpeg]
+opt-level = 3
+[profile.release.package.zune-core]
+opt-level = 3
+[profile.release.package.png]
+opt-level = 3
+[profile.release.package.fdeflate]
+opt-level = 3
+[profile.release.package.miniz_oxide]
+opt-level = 3
+[profile.release.package.flate2]
+opt-level = 3
+[profile.release.package.gif]
+opt-level = 3
+[profile.release.package.weezl]
+opt-level = 3
+[profile.release.package.aes]
+opt-level = 3
+[profile.release.package.ctr]
+opt-level = 3
+[profile.release.package.aes-gcm]
+opt-level = 3
+[profile.release.package.ghash]
+opt-level = 3
+[profile.release.package.sha2]
+opt-level = 3
+
+# Copie sans le dictionnaire chinois et japonais (2 Mo) : voir son README. À refaire si Slint
+# passe à une autre version de icu_segmenter_data (Cargo prévient : « patch was not used »).
+[patch.crates-io]
+icu_segmenter_data = { path = "vendor/icu_segmenter_data" }

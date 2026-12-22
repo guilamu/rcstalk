@@ -1,8 +1,6 @@
 //! Textes côté Rust : clé anglaise -> français ou espagnol, d'après i18n/textes.json
 //! (le même fichier sert à produire les .po de l'interface Slint).
 
-use std::collections::HashMap;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU8, Ordering};
 
 /// Langues proposées, dans l'ordre de la liste des Paramètres.
@@ -10,19 +8,8 @@ pub const LANGUAGES: [&str; 3] = ["en", "fr", "es"];
 
 static LANG: AtomicU8 = AtomicU8::new(0);
 
-fn table() -> &'static HashMap<&'static str, [&'static str; 2]> {
-    static T: OnceLock<HashMap<&'static str, [&'static str; 2]>> = OnceLock::new();
-    T.get_or_init(|| {
-        let v: Vec<HashMap<String, String>> =
-            serde_json::from_str(include_str!("../i18n/textes.json")).expect("i18n/textes.json");
-        let leak = |s: &String| -> &'static str { Box::leak(s.clone().into_boxed_str()) };
-        v.iter()
-            .filter_map(|e| {
-                Some((leak(e.get("en")?), [leak(e.get("fr")?), leak(e.get("es")?)]))
-            })
-            .collect()
-    })
-}
+/// (anglais, [français, espagnol]), triée par l'anglais ; écrite par build.rs.
+static TABLE: &[(&str, [&str; 2])] = include!(concat!(env!("OUT_DIR"), "/i18n.in"));
 
 /// Rang de `code` dans [`LANGUAGES`] (anglais si inconnu).
 pub fn index(code: &str) -> usize {
@@ -50,7 +37,7 @@ pub fn set_rust(code: &str) -> usize {
 pub fn tr(en: &'static str) -> &'static str {
     match LANG.load(Ordering::Relaxed) {
         0 => en,
-        i => table().get(en).map(|t| t[i as usize - 1]).unwrap_or(en),
+        i => TABLE.binary_search_by(|t| t.0.cmp(en)).map(|k| TABLE[k].1[i as usize - 1]).unwrap_or(en),
     }
 }
 
@@ -86,7 +73,8 @@ mod tests {
     fn traductions() {
         let _langue = test_lock();
         // Toutes les entrées ont les trois langues et le même nombre de {}.
-        for (en, [fr, es]) in table() {
+        assert!(TABLE.windows(2).all(|w| w[0].0 < w[1].0), "table non triée ou texte en double");
+        for (en, [fr, es]) in TABLE {
             let n = en.matches("{}").count();
             assert_eq!(fr.matches("{}").count(), n, "{en}");
             assert_eq!(es.matches("{}").count(), n, "{en}");

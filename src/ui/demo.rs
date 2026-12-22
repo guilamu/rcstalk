@@ -76,6 +76,19 @@ pub fn start(shots: Option<PathBuf>, video: Option<PathBuf>) {
     let _ = std::fs::create_dir_all(&dir);
     let steps: Vec<Box<dyn Fn(&mut State, &Path)>> = vec![
         Box::new(|s, d| shot(s.main.window(), d, "list")),
+        Box::new(|s, _| {
+            s.main.set_filter("em".into());
+            s.main.global::<Prefs>().set_main_on_top(true);
+            s.filter = "em".into();
+            s.refresh_list();
+        }),
+        Box::new(|s, d| {
+            shot(s.main.window(), d, "list-search");
+            s.main.set_filter("".into());
+            s.main.global::<Prefs>().set_main_on_top(false);
+            s.filter.clear();
+            s.refresh_list();
+        }),
         Box::new(|s, _| s.open_chat("emma")),
         Box::new(|s, d| shot(s.main.window(), d, "conversation")),
         Box::new(|s, _| {

@@ -124,7 +124,7 @@ Requires Windows 10 or 11, [Rust](https://rustup.rs) and the MSVC build tools.
 cargo build --release
 ```
 
-The executable is `target/release/rcstalk.exe`, about 22 MB. The
+The executable is `target/release/rcstalk.exe`, about 17 MB. The
 release build uses full LTO and takes a few minutes. A demo mode with fictitious data
 (no phone needed) produced the screenshots:
 
@@ -133,6 +133,19 @@ rcstalk --demo [--dark] [--no-taskbar] [--shots <folder>]
 ```
 
 ## Changelog
+
+### 0.1.19 (2026-12-22)
+
+**Changed**
+
+- New top bar: a rounded search field lined up with the avatars, with a magnifier and a cross
+  (or Esc) to clear it, and finer icons. "New conversation" stands out in the accent color.
+- Smaller program: about 17 MB instead of 23.5 MB, with the same features, speed and memory use.
+- The conversation list only updates the rows that changed.
+
+**Fixed**
+
+- The right-click menu of the search field (Undo, Cut, Paste…) is now translated.
 
 ### 0.1.18 (2026-12-21)
 
@@ -354,7 +367,7 @@ Releases are not signed yet. The plan is to apply for free code signing provided
 
 ## Status and disclaimer
 
-RCSTalk is an early, personal project (v0.1.18). It relies on an unofficial,
+RCSTalk is an early, personal project (v0.1.19). It relies on an unofficial,
 reverse-engineered protocol that Google may change at any time. It is **not affiliated
 with or endorsed by Google**. Google Talk, Google Messages and Android are trademarks
 of Google LLC. Use at your own risk.
@@ -363,3 +376,5 @@ of Google LLC. Use at your own risk.
 
 [AGPL-3.0](https://www.gnu.org/licenses/agpl-3.0.html), like the `gmessages-proto`
 library it builds on.
+
+The icons above the conversation list come from [Tabler Icons](https://tabler.io/icons) (MIT License).

@@ -29,8 +29,9 @@ def font(path, px):
     return ImageFont.truetype(path, px)
 
 
-def window(theme, name, title=None, buttons=True):
-    """Capture dans un cadre façon Windows 11 : barre de titre, coins arrondis."""
+def window(theme, name, title=None, buttons=True, height=None):
+    """Capture dans un cadre façon Windows 11 : barre de titre, coins arrondis.
+    `height` : fenêtre moins haute, coupée en bas (barre de titre comprise)."""
     shot = Image.open(RAW / theme / f"{name}.png").convert("RGBA")
     t = THEMES[theme]
     bar = 32 * S if title is not None else 0
@@ -51,6 +52,8 @@ def window(theme, name, title=None, buttons=True):
             g = font(GLYPHS, 10 * S)
             for i, ch in enumerate(["\ue8bb", "\ue922", "\ue921"]):
                 d.text((w - (23 + i * 46) * S, bar // 2), ch, font=g, fill=t["text"], anchor="mm")
+    if height:
+        im = im.crop((0, 0, w, height))
     # Coins arrondis et bordure fine
     r = 8 * S
     mask = Image.new("L", im.size, 0)
@@ -71,6 +74,14 @@ def place(canvas, im, x, y):
     canvas.alpha_composite(im, (x, y))
 
 
+def with_alert(canvas, theme, alert, x, y, bottom):
+    """« New conversation » raccourcie après un contact entier, et l'alerte dessous, alignée sur
+    le bas des grandes fenêtres : rien ne se recouvre."""
+    new = window(theme, "new-conversation", "RCSTalk", height=838)
+    place(canvas, new, x + (alert.width - new.width) // 2, y)
+    place(canvas, alert, x, bottom - alert.height)
+
+
 def background(w, h, top, bottom):
     bg = Image.new("RGBA", (w, h))
     d = ImageDraw.Draw(bg)
@@ -81,7 +92,7 @@ def background(w, h, top, bottom):
 
 
 def hero():
-    W, H = 2760, 1720
+    W, H = 2760, 1654
     c = background(W, H, (236, 241, 248), (214, 224, 239))
     d = ImageDraw.Draw(c)
     big = ICON.resize((112, 112), Image.LANCZOS)
@@ -89,31 +100,30 @@ def hero():
     d.text((256, 148), "RCSTalk", font=font(FONT_SB, 92), fill=(28, 36, 52), anchor="lm")
     d.text((122, 262), "A native, lightweight portable Windows client for your phone's SMS and RCS, in small windows inspired by Google Talk.",
            font=font(FONT, 38), fill=(70, 82, 104), anchor="lm")
-    place(c, window("light", "list", "RCSTalk"), 120, 380)
-    place(c, window("light", "conversation", "RCSTalk"), 780, 340)
-    place(c, window("dark", "window", "Weekend Climbing Crew"), 1440, 420)
-    place(c, window("dark", "new-conversation", "RCSTalk"), 2060, 360)
-    place(c, window("light", "alert"), 2060, 1310)
+    x, y = 120, 350
+    for im in (window("light", "list", "RCSTalk"), window("light", "conversation", "RCSTalk"),
+               window("dark", "window", "Weekend Climbing Crew")):
+        place(c, im, x, y)
+        x += im.width + 80
+    with_alert(c, "dark", window("light", "alert"), x, y, H - 120)
     c.convert("RGB").save(HERE / "rcstalk.png", optimize=True)
 
 
 def gallery(theme):
-    views = [("list", "RCSTalk"), ("conversation", "RCSTalk"), ("window", "Weekend Climbing Crew"),
-             ("new-conversation", "RCSTalk"), ("settings", "RCSTalk")]
-    ims = [window(theme, n, t) for n, t in views]
+    left = [window(theme, n, t) for n, t in
+            [("list", "RCSTalk"), ("conversation", "RCSTalk"), ("window", "Weekend Climbing Crew")]]
+    settings, alert = window(theme, "settings", "RCSTalk"), window(theme, "alert")
     gap, margin = 70, 110
-    W = sum(i.width for i in ims) + gap * (len(ims) - 1) + 2 * margin
-    alert = window(theme, "alert")
-    H = max(i.height for i in ims) + 2 * margin
+    W = sum(i.width for i in left) + alert.width + settings.width + gap * 4 + 2 * margin
+    H = settings.height + 2 * margin
     top, bottom = ((236, 241, 248), (214, 224, 239)) if theme == "light" else ((44, 48, 58), (24, 26, 32))
     c = background(W, H, top, bottom)
     x = margin
-    for i in ims:
+    for i in left:
         place(c, i, x, margin)
         x += i.width + gap
-    # Alerte posée en bas, sur la fenêtre de groupe et la suivante
-    place(c, alert, margin + ims[0].width + ims[1].width + ims[2].width + 2 * gap - alert.width // 2,
-          H - margin - alert.height + 40)
+    with_alert(c, theme, alert, x, margin, H - margin)
+    place(c, settings, x + alert.width + gap, margin)
     c.convert("RGB").save(HERE / f"rcstalk-{theme}.png", optimize=True)
 
 

@@ -46,7 +46,7 @@ pub fn thumbnail(bytes: &[u8], scale: f32) -> Option<Thumbnail> {
     } else {
         img.resize_exact(pw, ph, image::imageops::FilterType::Triangle)
     };
-    let rgba = img.to_rgba8();
+    let rgba = img.into_rgba8();
     let (iw, ih) = rgba.dimensions();
     Some(Thumbnail {
         pixels: SharedPixelBuffer::clone_from_slice(rgba.as_raw(), iw, ih),
@@ -208,7 +208,7 @@ pub fn copy_text(text: &str) {
 /// Petit aperçu (128 pixels au plus de côté) d'une image RGBA, pour la confirmation avant
 /// envoi.
 pub fn preview(w: usize, h: usize, rgba: &[u8]) -> slint::Image {
-    let Some(img) = image::RgbaImage::from_raw(w as u32, h as u32, rgba.to_vec()) else {
+    let Some(img) = image::ImageBuffer::<image::Rgba<u8>, &[u8]>::from_raw(w as u32, h as u32, rgba) else {
         return slint::Image::default();
     };
     let scale = (128.0 / w.max(h).max(1) as f32).min(1.0);
@@ -364,6 +364,10 @@ fn escape_into(out: &mut String, s: &str) {
 /// Première adresse http(s) ou www. du texte : (début, fin) en octets. Un faux départ
 /// (« www. » seul, « http:// » collé à un mot) n'empêche pas de trouver la suivante.
 fn find_url(s: &str) -> Option<(usize, usize)> {
+    // Toute adresse contient un point : sans lui, pas de copie en minuscules.
+    if !s.contains('.') {
+        return None;
+    }
     let lower = s.to_ascii_lowercase();
     let mut from = 0;
     while from < s.len() {
