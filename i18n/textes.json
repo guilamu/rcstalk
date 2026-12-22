@@ -179,5 +179,18 @@
   {"en":"Redo","fr":"Rétablir","es":"Rehacer"},
   {"en":"Cut","fr":"Couper","es":"Cortar"},
   {"en":"Paste","fr":"Coller","es":"Pegar"},
-  {"en":"Select All","fr":"Tout sélectionner","es":"Seleccionar todo"}
+  {"en":"Select All","fr":"Tout sélectionner","es":"Seleccionar todo"},
+  {"en":"Copy whole message","fr":"Copier tout le message","es":"Copiar todo el mensaje"},
+  {"en":"Copy link","fr":"Copier le lien","es":"Copiar enlace"},
+  {"en":"Copy links","fr":"Copier les liens","es":"Copiar enlaces"},
+  {"en":"Search the web","fr":"Rechercher sur le Web","es":"Buscar en la Web"},
+  {"en":"Forward…","fr":"Transférer…","es":"Reenviar…"},
+  {"en":"Forward to…","fr":"Transférer à…","es":"Reenviar a…"},
+  {"en":"Copy image","fr":"Copier l'image","es":"Copiar imagen"},
+  {"en":"Save as…","fr":"Enregistrer sous…","es":"Guardar como…"},
+  {"en":"Mark as read","fr":"Marquer comme lu","es":"Marcar como leído"},
+  {"en":"Copy number","fr":"Copier le numéro","es":"Copiar número"},
+  {"en":"Image copied","fr":"Image copiée","es":"Imagen copiada"},
+  {"en":"The image could not be copied: {}","fr":"L'image n'a pas pu être copiée : {}","es":"No se pudo copiar la imagen: {}"},
+  {"en":"this image cannot be read.","fr":"cette image ne peut pas être lue.","es":"no se puede leer esta imagen."}
 ]

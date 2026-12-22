@@ -42,6 +42,8 @@ pub enum Cmd {
     OpenUrl(String),
     /// Télécharger une pièce jointe et l'ouvrir (types sans danger seulement).
     OpenMedia { conv_id: String, media: Box<Media> },
+    /// Télécharger une image et la mettre dans le presse-papiers.
+    CopyImage { conv_id: String, media: Box<Media> },
     /// Boîte « Enregistrer sous », puis téléchargement. `parent` : poignée de la fenêtre.
     SaveMedia { conv_id: String, media: Box<Media>, parent: isize },
     /// Boîte « Ouvrir », puis envoi du fichier choisi.
@@ -394,7 +396,7 @@ async fn wait_retry(rx: &mut UnboundedReceiver<Cmd>, delay: Option<std::time::Du
                 Some(Cmd::FetchImage { conv_id, msg_id, .. }) => {
                     ui::post(move |s| s.image_failed(&conv_id, &msg_id));
                 }
-                Some(Cmd::OpenMedia { conv_id, .. } | Cmd::SaveMedia { conv_id, .. }) => {
+                Some(Cmd::OpenMedia { conv_id, .. } | Cmd::CopyImage { conv_id, .. } | Cmd::SaveMedia { conv_id, .. }) => {
                     ui::post(move |s| s.chat_error(&conv_id, crate::i18n::tr("Not connected to the phone.")));
                 }
                 Some(Cmd::PickAndSend { conv, .. } | Cmd::SendImage { conv, .. }) => {
@@ -799,6 +801,18 @@ fn handle_cmd(client: &Client, send_tx: &SendQueue, cmd: Cmd) {
                 }
             });
         }
+        Cmd::CopyImage { conv_id, media } => {
+            tokio::spawn(async move {
+                let result = copy_image(&c, &media, &conv_id).await;
+                match result {
+                    Ok(()) => ui::post(move |s| s.image_copied(&conv_id)),
+                    Err(e) => {
+                        let msg = crate::i18n::trf("The image could not be copied: {}", &[&e]);
+                        ui::post(move |s| s.chat_error(&conv_id, &msg));
+                    }
+                }
+            });
+        }
         Cmd::SaveMedia { conv_id, media, parent } => {
             tokio::spawn(async move {
                 if let Err(e) = save_media(&c, &media, parent, &conv_id).await {
@@ -897,6 +911,17 @@ async fn open_media(c: &Client, m: &Media) -> Result<(), String> {
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// Image entière dans le presse-papiers.
+async fn copy_image(c: &Client, m: &Media, conv_id: &str) -> Result<(), String> {
+    let id = conv_id.to_string();
+    ui::post(move |s| s.chat_info(&id, crate::i18n::tr("Downloading…")));
+    let bytes = download(c, m).await?;
+    let copied = tokio::task::spawn_blocking(move || media::copy_image(&bytes))
+        .await
+        .map_err(|e| e.to_string())?;
+    if copied { Ok(()) } else { Err(crate::i18n::tr("this image cannot be read.").into()) }
 }
 
 /// « Enregistrer sous » puis téléchargement.

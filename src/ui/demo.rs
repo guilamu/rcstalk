@@ -98,6 +98,11 @@ pub fn start(shots: Option<PathBuf>, video: Option<PathBuf>) {
             s.open_chat("dental");
         }),
         Box::new(|s, d| shot(s.main.window(), d, "short")),
+        Box::new(|s, _| s.start_forward("The view from the top is unreal")),
+        Box::new(|s, d| {
+            shot(s.main.window(), d, "forward");
+            s.take_forward();
+        }),
         Box::new(|s, _| {
             s.main.set_view("list".into());
             s.open_new();

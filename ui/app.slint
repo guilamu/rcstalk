@@ -10,6 +10,8 @@ export struct ConvItem {
     typing: bool,
     // Code à usage unique du dernier message reçu (vide : pas de bouton).
     code: string,
+    // Numéro à copier (vide : groupe, ou expéditeur sans numéro).
+    number: string,
 }
 
 export struct MsgItem {
@@ -46,6 +48,9 @@ export struct MsgItem {
     // Nos messages : "sent" (une coche), "delivered" (deux coches), "read" (deux coches
     // claires), "" (rien : en cours, échec, ou message reçu).
     receipt: string,
+    // Adresses web du message, une par ligne (« Copier le lien »), et s'il y en a plusieurs.
+    link: string,
+    many-links: bool,
 }
 
 export struct ContactItem {
@@ -446,11 +451,23 @@ component ConvRow inherits Rectangle {
     // Clic droit : ouvrir dans une fenêtre à part, gardée ou non au premier plan.
     callback detach(bool);
     callback copy-code(string);
+    callback mark-read();
+    callback copy-number();
     height: 56px;
     ContextMenuArea {
         width: 100%;
         height: 100%;
         Menu {
+            MenuItem {
+                title: @tr("Mark as read");
+                enabled: root.item.unread;
+                activated => { root.mark-read(); }
+            }
+            if root.item.number != "": MenuItem {
+                title: @tr("Copy number");
+                activated => { root.copy-number(); }
+            }
+            MenuSeparator { }
             MenuItem {
                 title: @tr("Open in a separate window");
                 activated => { root.detach(false); }
@@ -575,6 +592,80 @@ component ContactRow inherits Rectangle {
     }
 }
 
+// Clic droit sur un message. Posé par-dessus la bulle : il ne prend que le clic droit, le reste
+// (sélection, liens) va au texte. La sélection reste affichée pendant que le menu est ouvert.
+// Pas de « Tout sélectionner » : une bulle ne peut pas recevoir le focus depuis un menu, et
+// Ctrl+C n'y copierait rien ; « Copier tout le message » le remplace.
+component TextMenu inherits Rectangle {
+    in property <bool> has-selection;
+    in property <string> link;
+    in property <bool> many-links;
+    callback copy-selection();
+    callback copy-all();
+    callback copy-link();
+    callback web-search();
+    callback forward();
+    ContextMenuArea {
+        width: 100%;
+        height: 100%;
+        Menu {
+            MenuItem {
+                title: @tr("Copy");
+                enabled: root.has-selection;
+                activated => { root.copy-selection(); }
+            }
+            MenuItem {
+                title: @tr("Copy whole message");
+                activated => { root.copy-all(); }
+            }
+            MenuSeparator { }
+            if root.link != "": MenuItem {
+                title: root.many-links ? @tr("Copy links") : @tr("Copy link");
+                activated => { root.copy-link(); }
+            }
+            MenuItem {
+                title: @tr("Search the web");
+                enabled: root.has-selection;
+                activated => { root.web-search(); }
+            }
+            MenuSeparator { }
+            MenuItem {
+                title: @tr("Forward…");
+                activated => { root.forward(); }
+            }
+        }
+    }
+}
+
+// Clic droit sur une image ou un autre fichier, posé par-dessus de la même façon.
+component MediaMenu inherits Rectangle {
+    in property <bool> can-open;
+    in property <bool> is-image;
+    callback open();
+    callback copy-image();
+    callback save();
+    ContextMenuArea {
+        width: 100%;
+        height: 100%;
+        Menu {
+            MenuItem {
+                title: @tr("Open");
+                enabled: root.can-open;
+                activated => { root.open(); }
+            }
+            if root.is-image: MenuItem {
+                title: @tr("Copy image");
+                enabled: root.can-open;
+                activated => { root.copy-image(); }
+            }
+            MenuItem {
+                title: @tr("Save as…");
+                activated => { root.save(); }
+            }
+        }
+    }
+}
+
 // Une conversation : dans sa propre fenêtre ou à la place de la liste.
 component ChatPane inherits Rectangle {
     in property <string> name;
@@ -622,6 +713,11 @@ component ChatPane inherits Rectangle {
     callback save-media(string);
     callback attach();
     callback copy-code(string);
+    callback copy-image(string);
+    // Recherche du texte sélectionné, que seul le presse-papiers donne à Rust : faux avant la
+    // copie (il garde ce qui s'y trouve), vrai après.
+    callback web-search(bool);
+    callback forward(string);
     callback send-pending();
     callback cancel-pending();
     callback search-changed(string);
@@ -869,6 +965,17 @@ component ChatPane inherits Rectangle {
                                     clicked => { root.save-media(m.id); }
                                 }
                             }
+                            MediaMenu {
+                                x: 0;
+                                y: 0;
+                                width: parent.width;
+                                height: parent.height;
+                                can-open: m.can-open;
+                                is-image: true;
+                                open => { root.open-media(m.id); }
+                                copy-image => { root.copy-image(m.id); }
+                                save => { root.save-media(m.id); }
+                            }
                         }
                         // Autre pièce jointe : nom et taille (un clic l'ouvre, types sans danger
                         // seulement), bouton « Enregistrer ».
@@ -931,6 +1038,15 @@ component ChatPane inherits Rectangle {
                                     clicked => { root.save-media(m.id); }
                                 }
                             }
+                            MediaMenu {
+                                x: 0;
+                                y: 0;
+                                width: parent.width;
+                                height: parent.height;
+                                can-open: m.can-open;
+                                open => { root.open-media(m.id); }
+                                save => { root.save-media(m.id); }
+                            }
                         }
                         if m.text != "": Rectangle {
                             border-radius: 8px;
@@ -976,6 +1092,25 @@ component ChatPane inherits Rectangle {
                                     selection-background-color: m.ours ? Palette.accent-foreground.with-alpha(0.35) : Palette.accent-background;
                                     selection-foreground-color: Palette.accent-foreground;
                                     link-clicked(l) => { root.open-link(l); }
+                                    }
+                                    // Marges de la bulle comprises.
+                                    TextMenu {
+                                        x: -11px;
+                                        y: -7px;
+                                        width: parent.width + 22px;
+                                        height: parent.height + 14px;
+                                        has-selection: st.has-selection;
+                                        link: m.link;
+                                        many-links: m.many-links;
+                                        copy-selection => { st.copy(); }
+                                        copy-all => { root.copy-code(m.text); }
+                                        copy-link => { root.copy-code(m.link); }
+                                        web-search => {
+                                            root.web-search(false);
+                                            st.copy();
+                                            root.web-search(true);
+                                        }
+                                        forward => { root.forward(m.text); }
                                     }
                                 }
                             }
@@ -1431,6 +1566,42 @@ component UpdateBar inherits Rectangle {
     }
 }
 
+// Transfert en cours : la prochaine conversation choisie reçoit le texte dans son champ.
+component ForwardBar inherits Rectangle {
+    in property <string> text;
+    callback cancel();
+    background: Palette.accent-background.with-alpha(0.15);
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 8px;
+        padding-top: 6px;
+        padding-bottom: 6px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 2px;
+            Text {
+                text: @tr("Forward to…");
+                font-size: 13px;
+                font-weight: 600;
+                overflow: elide;
+            }
+            Muted {
+                text: root.text;
+                overflow: elide;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            IconButton {
+                icon: @image-url("icons/close.svg");
+                label: @tr("Cancel");
+                icon-size: 12px;
+                clicked => { root.cancel(); }
+            }
+        }
+    }
+}
+
 export component MainWindow inherits Window {
     // Thème choisi dans les Paramètres (sinon celui de Windows).
     public function set-dark(dark: bool) {
@@ -1455,6 +1626,14 @@ export component MainWindow inherits Window {
     in property <[ConvItem]> conversations;
     // Code copié depuis la liste : (conversation, code).
     callback copy-list-code(string, string);
+    callback mark-read(string);
+    // Transfert d'un message : la liste sert à choisir la conversation.
+    in property <bool> forwarding;
+    in property <string> forward-text;
+    callback forward(string);
+    callback cancel-forward();
+    callback web-search(bool);
+    callback chat-copy-image(string);
     in-out property <string> filter;
     // Nouvelle version annoncée en haut de la liste ("" : aucune).
     in property <string> update-version;
@@ -1646,6 +1825,10 @@ export component MainWindow inherits Window {
                 open => { root.open-update(); }
                 dismiss => { root.dismiss-update(); }
             }
+            if root.forwarding: ForwardBar {
+                text: root.forward-text;
+                cancel => { root.cancel-forward(); }
+            }
             ListView {
                 vertical-stretch: 1;
                 for c in root.conversations: ConvRow {
@@ -1653,6 +1836,8 @@ export component MainWindow inherits Window {
                     clicked => { root.open-conversation(c.id); }
                     detach(pin) => { root.detach-conversation(c.id, pin); }
                     copy-code(code) => { root.copy-list-code(c.id, code); }
+                    mark-read => { root.mark-read(c.id); }
+                    copy-number => { root.copy-code(c.number); }
                 }
             }
         }
@@ -1684,6 +1869,9 @@ export component MainWindow inherits Window {
             save-media(id) => { root.chat-save-media(id); }
             attach => { root.chat-attach(); }
             copy-code(c) => { root.copy-code(c); }
+            copy-image(id) => { root.chat-copy-image(id); }
+            web-search(copied) => { root.web-search(copied); }
+            forward(t) => { root.forward(t); }
             has-pending: root.chat-has-pending;
             pending-image: root.chat-pending-image;
             pending-label: root.chat-pending-label;
@@ -1822,6 +2010,9 @@ export component ChatWindow inherits Window {
     callback save-media(string);
     callback attach();
     callback copy-code(string);
+    callback copy-image(string);
+    callback web-search(bool);
+    callback forward(string);
     callback send-pending();
     callback cancel-pending();
     callback search-changed(string);
@@ -1869,6 +2060,9 @@ export component ChatWindow inherits Window {
         save-media(id) => { root.save-media(id); }
         attach => { root.attach(); }
         copy-code(c) => { root.copy-code(c); }
+        copy-image(id) => { root.copy-image(id); }
+        web-search(copied) => { root.web-search(copied); }
+        forward(t) => { root.forward(t); }
         has-pending: root.has-pending;
         pending-image: root.pending-image;
         pending-label: root.pending-label;

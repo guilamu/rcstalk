@@ -362,6 +362,8 @@ pub struct State {
     code_timer: slint::Timer,
     /// Heure fixe du mode démonstration (µs), pour des captures toujours pareilles.
     clock: Option<i64>,
+    /// Texte à transférer : la prochaine conversation choisie dans la liste le reçoit.
+    forward: Option<String>,
     filter: String,
     typing: HashMap<String, Instant>,
     chats: HashMap<String, Chat>,
@@ -429,10 +431,36 @@ pub fn init(main: &MainWindow, cmd: UnboundedSender<Cmd>, settings: Settings) {
     main.set_contacts(ModelRc::from(contact_model.clone()));
 
     main.on_open_conversation(|id| {
-        with(|s| s.open_chat(id.as_str()));
+        with(|s| {
+            let text = s.take_forward();
+            s.open_chat(id.as_str());
+            s.forward_into(id.as_str(), text);
+        });
     });
     main.on_detach_conversation(|id, pin| {
-        with(|s| s.detach_chat(id.as_str(), pin));
+        with(|s| {
+            let text = s.take_forward();
+            s.detach_chat(id.as_str(), pin);
+            s.forward_into(id.as_str(), text);
+        });
+    });
+    main.on_forward(forward_later);
+    main.on_cancel_forward(|| {
+        with(|s| s.take_forward());
+    });
+    main.on_web_search(web_search);
+    main.on_mark_read(|id| {
+        // Après le clic, comme pour le code copié.
+        slint::Timer::single_shot(Duration::ZERO, move || {
+            with(|s| s.mark_conv_read(&id));
+        });
+    });
+    main.on_chat_copy_image(|id| {
+        with(|s| {
+            if let Some(c) = s.inline.clone() {
+                s.copy_image(&c, id.as_str());
+            }
+        });
     });
     main.on_chat_detach(|| {
         with(|s| {
@@ -678,6 +706,7 @@ pub fn init(main: &MainWindow, cmd: UnboundedSender<Cmd>, settings: Settings) {
             list_codes: HashMap::new(),
             code_timer: slint::Timer::default(),
             clock: None,
+            forward: None,
             msg_cache: HashMap::new(),
             cache_order: VecDeque::new(),
         })
@@ -915,6 +944,8 @@ impl State {
         // Les conversations du nouveau téléphone n'ont pas les mêmes identifiants.
         self.reopen.clear();
         self.list_codes.clear();
+        self.forward = None;
+        self.main.set_forwarding(false);
         self.msg_cache.clear();
         self.cache_order.clear();
         // Copies de pièces jointes de l'ancien téléphone.
@@ -1021,6 +1052,8 @@ impl State {
         let items: Vec<ConvItem> = self
             .convs
             .iter()
+            // Transfert : seulement les conversations où l'on peut écrire.
+            .filter(|c| self.forward.is_none() || !c.read_only)
             .filter(|c| {
                 self.filter.is_empty()
                     || c.name.to_lowercase().contains(&self.filter)
@@ -1051,6 +1084,8 @@ impl State {
                     }
                     None => Default::default(),
                 },
+                // Pas le nom d'un expéditeur (« MAIF ») ni l'adresse d'une entreprise.
+                number: c.other_number().filter(|n| looks_like_number(n)).unwrap_or_default().into(),
             })
             .collect();
         sync_rows(&self.conv_model, items);
@@ -1246,6 +1281,12 @@ impl State {
         let conv_id = conv.id.clone();
         w.on_open_link(move |l| media_open_link(Some(conv_id.clone()), l.as_str()));
         w.on_copy_code(|c| media::copy_text(c.as_str()));
+        w.on_forward(forward_later);
+        w.on_web_search(web_search);
+        let conv_id = conv.id.clone();
+        w.on_copy_image(move |id| {
+            with(|s| s.copy_image(&conv_id, id.as_str()));
+        });
         let conv_id = conv.id.clone();
         w.on_open_media(move |id| {
             with(|s| s.open_media(&conv_id, id.as_str(), false));
@@ -1661,6 +1702,65 @@ impl State {
         self.refresh_list();
     }
 
+    /// Clic droit « Marquer comme lu » : jusqu'au message le plus récent, sans ouvrir la
+    /// conversation ; son alerte se ferme.
+    fn mark_conv_read(&mut self, id: &str) {
+        let Some(c) = self.convs.iter().find(|c| c.id == id && c.unread) else { return };
+        let last = self
+            .chats
+            .get(id)
+            .and_then(|chat| chat.keys.last().map(|k| k.1.clone()))
+            .unwrap_or_else(|| c.latest_message_id.clone());
+        if last.is_empty() || !self.connected {
+            return;
+        }
+        self.code_read(id, &last);
+        if self.alert_conv.as_deref() == Some(id) {
+            self.hide_alert();
+        }
+    }
+
+    // ------------------------------------------------------------ transfert
+
+    /// « Transférer… » : la liste s'affiche, et la conversation choisie reçoit le texte dans
+    /// son champ. Rien ne part sans Entrée. Sur une ligne, comme un texte collé (le champ n'en
+    /// a qu'une) : on voit tout ce qui partira.
+    fn start_forward(&mut self, text: &str) {
+        let text = one_line(text);
+        if text.is_empty() {
+            return;
+        }
+        self.main.set_forward_text(text.as_str().into());
+        self.main.set_forwarding(true);
+        self.forward = Some(text);
+        self.filter.clear();
+        self.main.set_filter("".into());
+        self.close_inline();
+        self.refresh_list();
+        self.show_main();
+    }
+
+    /// Fin du transfert (conversation choisie, ou « Annuler ») : le texte, s'il y en avait un.
+    fn take_forward(&mut self) -> Option<String> {
+        let text = self.forward.take()?;
+        self.main.set_forwarding(false);
+        self.main.set_forward_text("".into());
+        self.refresh_list();
+        Some(text)
+    }
+
+    /// Met le texte transféré dans le champ de la conversation, après un brouillon commencé.
+    fn forward_into(&mut self, conv_id: &str, text: Option<String>) {
+        let Some(text) = text else { return };
+        let Some(chat) = self.chats.get(conv_id) else { return };
+        let draft = chat.draft(&self.main);
+        if draft.trim().is_empty() {
+            chat.set_draft(&self.main, &text);
+        } else {
+            chat.set_draft(&self.main, &format!("{draft} {text}"));
+        }
+    }
+
     pub fn message_upserted(&mut self, m: Message, old: bool) {
         let fresh = m.is_incoming() && !old;
         if let Some(page) = self.msg_cache.get_mut(&m.conversation_id) {
@@ -1766,6 +1866,29 @@ impl State {
             Cmd::OpenMedia { conv_id, media: Box::new(m) }
         };
         let _ = self.cmd.send(cmd);
+    }
+
+    /// Clic droit « Copier l'image » : l'image entière, téléchargée du téléphone.
+    fn copy_image(&mut self, conv_id: &str, msg_id: &str) {
+        let connected = self.connected;
+        let Some(chat) = self.chats.get(conv_id) else { return };
+        let Some(m) = chat.media.get(msg_id).cloned() else { return };
+        if !connected {
+            chat.set_error(&self.main, crate::i18n::tr("Not connected to the phone."));
+            return;
+        }
+        chat.set_error(&self.main, "");
+        let _ = self.cmd.send(Cmd::CopyImage { conv_id: conv_id.to_string(), media: Box::new(m) });
+    }
+
+    /// Image dans le presse-papiers : dit deux secondes sous la conversation.
+    pub fn image_copied(&mut self, conv_id: &str) {
+        let text = crate::i18n::tr("Image copied");
+        self.chat_info(conv_id, text);
+        let id = conv_id.to_string();
+        slint::Timer::single_shot(Duration::from_secs(2), move || {
+            with(|s| s.clear_info_if(&id, text));
+        });
     }
 
     /// Trombone : choisir un fichier et l'envoyer.
@@ -2133,11 +2256,13 @@ impl State {
             self.convs.push(conv.clone());
             self.refresh_list();
         }
+        let text = self.take_forward();
         if self.chats.contains_key(&id) {
             self.open_chat(&id);
         } else {
             self.open_conv(conv);
         }
+        self.forward_into(&id, text);
     }
 
     pub fn conversation_failed(&mut self, error: &str) {
@@ -2784,6 +2909,39 @@ fn media_open_link(conv: Option<String>, link: &str) {
     }
 }
 
+/// « Transférer… » choisi : traité une fois le menu refermé, car la conversation affichée
+/// laisse la place à la liste.
+fn forward_later(text: slint::SharedString) {
+    slint::Timer::single_shot(Duration::ZERO, move || {
+        with(|s| s.start_forward(&text));
+    });
+}
+
+/// « Rechercher sur le Web » : Slint ne donne le texte sélectionné que par le presse-papiers.
+/// Appelé avant la copie (`copied` faux : le texte qui s'y trouve est gardé, puis effacé) et
+/// après (il est lu, puis l'ancien texte est remis). Presse-papiers impossible à vider : rien
+/// n'est cherché, sinon son ancien contenu, peut-être privé, partirait au moteur de recherche.
+fn web_search(copied: bool) {
+    thread_local! {
+        static KEPT: RefCell<Option<Option<String>>> = const { RefCell::new(None) };
+    }
+    if !copied {
+        let old = media::clipboard_text();
+        KEPT.set(media::clear_clipboard().then_some(old));
+        return;
+    }
+    let Some(old) = KEPT.take() else { return };
+    let text = media::clipboard_text().unwrap_or_default();
+    if let Some(old) = old {
+        media::copy_text(&old);
+    }
+    if let Some(url) = media::search_url(&text) {
+        with(|s| {
+            let _ = s.cmd.send(Cmd::OpenUrl(url));
+        });
+    }
+}
+
 /// Deux messages plus proches que ce délai, du même côté, forment une suite : l'heure
 /// ne s'affiche que sous le dernier.
 const TIME_RUN_MICROS: i64 = 5 * 60 * 1_000_000;
@@ -2982,8 +3140,11 @@ fn msg_item(m: &Message, conv: &Conversation) -> MsgItem {
     } else {
         String::new()
     };
+    let links = if notice { Vec::new() } else { media::web_links(&text) };
     MsgItem {
         id: m.id.as_str().into(),
+        many_links: links.len() > 1,
+        link: links.join("\n").into(),
         body: media::styled_body(&text),
         text: text.into(),
         // Remplis par decorate, d'après la mémoire des pièces jointes.

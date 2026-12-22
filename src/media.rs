@@ -18,10 +18,8 @@ pub struct Thumbnail {
     pub height: f32,
 }
 
-/// Décode une image et la réduit exactement à sa taille d'affichage × `scale` (facteur
-/// d'échelle de l'écran) : le rendu logiciel de Slint n'a plus à la redimensionner (il le
-/// fait sans lissage). Appelé hors du fil de l'interface.
-pub fn thumbnail(bytes: &[u8], scale: f32) -> Option<Thumbnail> {
+/// Décode une image reçue, à l'endroit.
+fn decode(bytes: &[u8]) -> Option<image::DynamicImage> {
     use image::ImageDecoder;
     // Une image piégée peut annoncer 100 000 × 100 000 pixels pour quelques Ko : refusée
     // avant d'allouer. Les photos de téléphone (jusqu'à 200 Mpx) restent en dessous.
@@ -38,6 +36,14 @@ pub fn thumbnail(bytes: &[u8], scale: f32) -> Option<Thumbnail> {
     if let Some(o) = orientation {
         img.apply_orientation(o);
     }
+    Some(img)
+}
+
+/// Décode une image et la réduit exactement à sa taille d'affichage × `scale` (facteur
+/// d'échelle de l'écran) : le rendu logiciel de Slint n'a plus à la redimensionner (il le
+/// fait sans lissage). Appelé hors du fil de l'interface.
+pub fn thumbnail(bytes: &[u8], scale: f32) -> Option<Thumbnail> {
+    let img = decode(bytes)?;
     let (w, h) = display_size(img.width() as f32, img.height() as f32);
     let scale = if scale.is_finite() && scale > 0.0 { scale.min(4.0) } else { 1.0 };
     let (pw, ph) = (((w * scale).round() as u32).max(1), ((h * scale).round() as u32).max(1));
@@ -203,6 +209,50 @@ pub fn copy_text(text: &str) {
     if let Ok(mut cb) = arboard::Clipboard::new() {
         let _ = cb.set_text(text.to_string());
     }
+}
+
+/// Copie une image entière dans le presse-papiers. Faux : format non lu (HEIC), ou
+/// presse-papiers occupé.
+pub fn copy_image(bytes: &[u8]) -> bool {
+    let Some(img) = decode(bytes) else { return false };
+    let rgba = img.into_rgba8();
+    let (w, h) = rgba.dimensions();
+    let data = arboard::ImageData { width: w as usize, height: h as usize, bytes: rgba.into_raw().into() };
+    arboard::Clipboard::new().is_ok_and(|mut cb| cb.set_image(data).is_ok())
+}
+
+/// Texte du presse-papiers.
+pub fn clipboard_text() -> Option<String> {
+    arboard::Clipboard::new().ok()?.get_text().ok()
+}
+
+/// Vide le presse-papiers ; faux s'il n'a pas pu l'être.
+pub fn clear_clipboard() -> bool {
+    arboard::Clipboard::new().is_ok_and(|mut cb| cb.clear().is_ok())
+}
+
+/// Page de recherche pour un texte sélectionné (300 caractères au plus).
+pub fn search_url(text: &str) -> Option<String> {
+    let q: String = text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(300).collect();
+    if q.is_empty() {
+        return None;
+    }
+    reqwest::Url::parse_with_params("https://www.google.com/search", &[("q", q.as_str())])
+        .ok()
+        .map(String::from)
+}
+
+/// Adresses web d'un message, dans l'ordre et sans doublon : les liens de sa bulle.
+pub fn web_links(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut rest = text;
+    while let Some((_, end, target)) = next_link(rest) {
+        if !target.starts_with(COPY_LINK) && !out.contains(&target) {
+            out.push(target);
+        }
+        rest = &rest[end..];
+    }
+    out
 }
 
 /// Petit aperçu (128 pixels au plus de côté) d'une image RGBA, pour la confirmation avant
@@ -447,6 +497,22 @@ mod tests {
         assert_eq!(web_url("www.a.fr").as_deref(), Some("https://www.a.fr"));
         assert!(web_url("file:///c:/x").is_none());
         assert!(web_url("javascript:alert(1)").is_none());
+    }
+
+    #[test]
+    fn liens_a_copier() {
+        let t = "Voir https://a.fr/x, www.exemple.fr et https://a.fr/x ; écrire à c@d.fr ou au 06 12 34 56 78";
+        assert_eq!(web_links(t), ["https://a.fr/x", "www.exemple.fr"]);
+        assert!(web_links("rien ici, ni 06 12 34 56 78").is_empty());
+    }
+
+    #[test]
+    fn recherche_web() {
+        let u = search_url("  12 rue\ndes Lilas & co  ").unwrap();
+        assert_eq!(u, "https://www.google.com/search?q=12+rue+des+Lilas+%26+co");
+        assert!(search_url(" \n ").is_none());
+        // Un texte sélectionné ne peut pas devenir autre chose qu'une recherche.
+        assert!(search_url("file:///c:/x.exe").unwrap().starts_with("https://www.google.com/search?q="));
     }
 
     #[test]

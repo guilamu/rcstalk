@@ -24,7 +24,7 @@ and RCS:
 - **Small footprint on the machine.** It is a single native executable written in Rust:
   no browser engine, no Electron. At rest it uses about **30 MB of memory**, a dozen
   threads and no CPU (everything is driven by events).
-- **Nothing more than you need.** The UI has no menus, no sidebar and no stories. It
+- **Nothing more than you need.** The UI has no menu bar, no sidebar and no stories. It
   shows names, messages and a reply box.
 
 ## Features
@@ -45,6 +45,9 @@ and RCS:
 - **Images** are shown as thumbnails. **Files** can be opened or saved. **Links** are
   clickable. You can **send files** with the paper clip or paste an image with Ctrl+V
   (a preview asks you to confirm before it is sent).
+- **Right-click menus**: copy the selected part of a message, the whole message or its links,
+  search the web for the selection, or forward the message (you pick the conversation, the text
+  waits in its reply box). Images can be copied. In the list: mark as read, copy the number.
 - **Search in a conversation** with Ctrl+F or the magnifier: matches are outlined, the arrows
   go from one to the next, and "Search older messages" keeps looking further back.
 - **New conversation**: search your phone's contacts by name or number.
@@ -133,6 +136,16 @@ rcstalk --demo [--dark] [--no-taskbar] [--shots <folder>]
 ```
 
 ## Changelog
+
+### 0.1.21 (2026-12-22)
+
+**Added**
+
+- Right-click a message: copy the selected text, the whole message or its links, search the web
+  (Google) for the selection, or forward the message. Forwarding shows the conversation list; the
+  one you pick gets the text in its reply box, and nothing is sent until you press Enter.
+- Right-click an image or a file: open it, copy the image, or save it.
+- Right-click a conversation in the list: mark it as read without opening it, or copy its number.
 
 ### 0.1.20 (2026-12-22)
 
@@ -375,7 +388,7 @@ Releases are not signed yet. The plan is to apply for free code signing provided
 
 ## Status and disclaimer
 
-RCSTalk is an early, personal project (v0.1.20). It relies on an unofficial,
+RCSTalk is an early, personal project (v0.1.21). It relies on an unofficial,
 reverse-engineered protocol that Google may change at any time. It is **not affiliated
 with or endorsed by Google**. Google Talk, Google Messages and Android are trademarks
 of Google LLC. Use at your own risk.
