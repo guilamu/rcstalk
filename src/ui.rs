@@ -355,6 +355,13 @@ pub struct State {
     settings: Settings,
     convs: Vec<Conversation>,
     conv_model: Rc<VecModel<ConvItem>>,
+    /// Codes à usage unique reçus depuis moins de `LIST_CODE_FOR`, trouvés dans le message
+    /// entier : conversation → (message, code, heure de réception en µs).
+    list_codes: HashMap<String, (String, String, i64)>,
+    /// Retire de la liste le bouton du code le plus ancien ; armée seulement s'il y en a un.
+    code_timer: slint::Timer,
+    /// Heure fixe du mode démonstration (µs), pour des captures toujours pareilles.
+    clock: Option<i64>,
     filter: String,
     typing: HashMap<String, Instant>,
     chats: HashMap<String, Chat>,
@@ -474,6 +481,13 @@ pub fn init(main: &MainWindow, cmd: UnboundedSender<Cmd>, settings: Settings) {
         media_open_link(conv, l.as_str());
     });
     main.on_copy_code(|c| media::copy_text(c.as_str()));
+    main.on_copy_list_code(|id, c| {
+        media::copy_text(c.as_str());
+        // Après le clic : la liste est redessinée, et l'état n'est jamais emprunté deux fois.
+        slint::Timer::single_shot(Duration::ZERO, move || {
+            with(|s| s.list_code_copied(&id));
+        });
+    });
     main.on_chat_open_media(|id| {
         with(|s| {
             if let Some(c) = s.inline.clone() {
@@ -661,6 +675,9 @@ pub fn init(main: &MainWindow, cmd: UnboundedSender<Cmd>, settings: Settings) {
             last_foreground: 0,
             update: None,
             reopen,
+            list_codes: HashMap::new(),
+            code_timer: slint::Timer::default(),
+            clock: None,
             msg_cache: HashMap::new(),
             cache_order: VecDeque::new(),
         })
@@ -675,6 +692,32 @@ pub fn init(main: &MainWindow, cmd: UnboundedSender<Cmd>, settings: Settings) {
     if !start_hidden {
         with(|s| s.show_main());
     }
+}
+
+/// Durée d'affichage du bouton « copier le code » dans la liste (µs) : un code sert dans les
+/// minutes qui suivent.
+const LIST_CODE_FOR: i64 = 30 * 60 * 1_000_000;
+
+/// Code à proposer sur la ligne d'une conversation, et l'heure de son message : le dernier
+/// message, reçu depuis moins de `LIST_CODE_FOR`. Le message entier est préféré à l'aperçu,
+/// que le téléphone peut raccourcir.
+fn list_code(c: &Conversation, codes: &HashMap<String, (String, String, i64)>, now: i64) -> Option<(String, i64)> {
+    let p = c.preview.as_ref()?;
+    let at = c.last_activity.as_micros();
+    if p.from_me || now - at >= LIST_CODE_FOR {
+        return None;
+    }
+    if let Some((msg, code, _)) = codes.get(&c.id)
+        && *msg == c.latest_message_id
+    {
+        return Some((code.clone(), at));
+    }
+    // Aperçu long qui finit par un chiffre : le nombre a pu être coupé au milieu.
+    let text = p.text.trim_end();
+    if text.ends_with(|ch: char| ch.is_ascii_digit()) && text.chars().count() >= 60 {
+        return None;
+    }
+    crate::codes::find_code(text).map(|code| (code, at))
 }
 
 /// Amène la liste affichée à `items` en ne touchant que les lignes qui changent : une
@@ -871,6 +914,7 @@ impl State {
         self.drafts.clear();
         // Les conversations du nouveau téléphone n'ont pas les mêmes identifiants.
         self.reopen.clear();
+        self.list_codes.clear();
         self.msg_cache.clear();
         self.cache_order.clear();
         // Copies de pièces jointes de l'ancien téléphone.
@@ -970,6 +1014,8 @@ impl State {
 
     fn refresh_list(&mut self) {
         let today = Local::now().date_naive();
+        let now = self.clock.unwrap_or_else(|| Timestamp::now().as_micros());
+        let mut oldest_code: Option<i64> = None;
         self.convs
             .sort_by_key(|c| std::cmp::Reverse(c.last_activity.as_micros()));
         let items: Vec<ConvItem> = self
@@ -998,9 +1044,29 @@ impl State {
                 time: short_time(c.last_activity, today).into(),
                 unread: c.unread,
                 typing: self.typing.contains_key(&c.id),
+                code: match list_code(c, &self.list_codes, now) {
+                    Some((code, at)) => {
+                        oldest_code = Some(oldest_code.map_or(at, |o| o.min(at)));
+                        code.into()
+                    }
+                    None => Default::default(),
+                },
             })
             .collect();
         sync_rows(&self.conv_model, items);
+        match oldest_code {
+            Some(at) => {
+                let left = (at + LIST_CODE_FOR - now).clamp(0, LIST_CODE_FOR) as u64;
+                self.code_timer.start(
+                    slint::TimerMode::SingleShot,
+                    Duration::from_micros(left) + Duration::from_secs(1),
+                    || {
+                        with(|s| s.refresh_list());
+                    },
+                );
+            }
+            None => self.code_timer.stop(),
+        }
         self.update_tray();
     }
 
@@ -1612,6 +1678,12 @@ impl State {
                 });
             }
         }
+        if fresh && let Some(code) = crate::codes::find_code(&m.text()) {
+            let now = Timestamp::now().as_micros();
+            self.list_codes.retain(|_, v| now - v.2 < LIST_CODE_FOR);
+            self.list_codes.insert(m.conversation_id.clone(), (m.id.clone(), code, m.timestamp.as_micros()));
+            self.refresh_list();
+        }
         let mut looked_at = false;
         if let Some(chat) = self.chats.get_mut(&m.conversation_id) {
             let scale = chat.window(&self.main).scale_factor();
@@ -2184,14 +2256,7 @@ impl State {
     /// téléphone aussi) et l'alerte se ferme, après avoir montré « Copié » un instant.
     fn alert_code_copied(&mut self) {
         let (Some(conv_id), Some(msg_id)) = (self.alert_conv.clone(), self.alert_msg.clone()) else { return };
-        if self.connected {
-            self.read_sent.insert(conv_id.clone(), msg_id.clone());
-            let _ = self.cmd.send(Cmd::MarkRead { conv_id: conv_id.clone(), msg_id: msg_id.clone() });
-            if let Some(c) = self.convs.iter_mut().find(|c| c.id == conv_id) {
-                c.unread = false;
-            }
-            self.refresh_list();
-        }
+        self.code_read(&conv_id, &msg_id);
         slint::Timer::single_shot(Duration::from_millis(700), move || {
             with(|s| {
                 // Une autre alerte a pu arriver entre-temps : celle-là reste.
@@ -2200,6 +2265,31 @@ impl State {
                 }
             });
         });
+    }
+
+    /// Code copié depuis la liste : comme depuis l'alerte, le message est marqué lu, et son
+    /// alerte se ferme si elle est encore là.
+    fn list_code_copied(&mut self, conv_id: &str) {
+        let Some(c) = self.convs.iter().find(|c| c.id == conv_id) else { return };
+        let (unread, msg_id) = (c.unread, c.latest_message_id.clone());
+        if unread && !msg_id.is_empty() {
+            self.code_read(conv_id, &msg_id);
+        }
+        if !msg_id.is_empty() && self.alert_msg.as_deref() == Some(msg_id.as_str()) {
+            self.hide_alert();
+        }
+    }
+
+    fn code_read(&mut self, conv_id: &str, msg_id: &str) {
+        if !self.connected {
+            return;
+        }
+        self.read_sent.insert(conv_id.to_string(), msg_id.to_string());
+        let _ = self.cmd.send(Cmd::MarkRead { conv_id: conv_id.to_string(), msg_id: msg_id.to_string() });
+        if let Some(c) = self.convs.iter_mut().find(|c| c.id == conv_id) {
+            c.unread = false;
+        }
+        self.refresh_list();
     }
 
     fn hide_alert(&mut self) {
@@ -2989,6 +3079,36 @@ fn short_date(d: chrono::NaiveDate, today: chrono::NaiveDate) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn code_dans_la_liste() {
+        let min = 60 * 1_000_000;
+        let conv = |text: &str, from_me: bool| Conversation {
+            id: "c".into(),
+            latest_message_id: "m2".into(),
+            last_activity: Timestamp::from_micros(100 * min),
+            preview: Some(gmessages_proto::Preview { text: text.into(), from_me, ..Default::default() }),
+            ..Default::default()
+        };
+        let mut codes = HashMap::new();
+        let none = HashMap::new();
+        let code = |c: &Conversation, now: i64| list_code(c, &none, now * min).map(|x| x.0);
+        let c = conv("Your sign-in code is 482913.", false);
+        assert_eq!(code(&c, 101).as_deref(), Some("482913"));
+        // Téléphone un peu en avance ; trop vieux ; envoyé par nous ; sans code.
+        assert_eq!(code(&c, 99).as_deref(), Some("482913"));
+        assert_eq!(code(&c, 130), None);
+        assert_eq!(code(&conv("Your sign-in code is 482913.", true), 101), None);
+        assert_eq!(code(&conv("See you at 7!", false), 101), None);
+        // Aperçu raccourci au milieu du code : rien, plutôt qu'un code faux.
+        let cut = conv("Northwind Bank: never share this with anyone. Your sign-in code is 4829", false);
+        assert_eq!(code(&cut, 101), None);
+        // Le message entier l'emporte, mais seulement si c'est le dernier.
+        codes.insert("c".to_string(), ("m2".to_string(), "482913".to_string(), 100 * min));
+        assert_eq!(list_code(&cut, &codes, 101 * min).map(|x| x.0).as_deref(), Some("482913"));
+        codes.insert("c".to_string(), ("m1".to_string(), "111222".to_string(), 99 * min));
+        assert_eq!(list_code(&cut, &codes, 101 * min), None);
+    }
 
     #[test]
     fn liste_par_difference() {

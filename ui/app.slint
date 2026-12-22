@@ -8,6 +8,8 @@ export struct ConvItem {
     time: string,
     unread: bool,
     typing: bool,
+    // Code à usage unique du dernier message reçu (vide : pas de bouton).
+    code: string,
 }
 
 export struct MsgItem {
@@ -159,15 +161,18 @@ component IconButton inherits Rectangle {
 // Affiche « Copié » deux secondes après le clic.
 component CodeButton inherits Rectangle {
     in property <string> code;
+    // Petit format, sans contour, pour la liste des conversations.
+    in property <bool> compact;
     callback copy(string);
     property <bool> copied;
-    height: 28px;
+    height: root.compact ? 20px : 28px;
     width: row.preferred-width;
-    border-radius: 14px;
-    border-width: 1px;
+    border-radius: self.height / 2;
+    border-width: root.compact ? 0px : 1px;
     border-color: Palette.accent-background;
-    background: touch.pressed ? Palette.accent-background.with-alpha(0.25)
-        : touch.has-hover ? Palette.accent-background.with-alpha(0.15) : transparent;
+    background: touch.pressed ? Palette.accent-background.with-alpha(root.compact ? 0.38 : 0.25)
+        : touch.has-hover ? Palette.accent-background.with-alpha(root.compact ? 0.28 : 0.15)
+        : root.compact ? Palette.accent-background.with-alpha(0.15) : transparent;
     accessible-role: button;
     accessible-label: @tr("Copy the code") + " " + root.code;
     accessible-action-default => { root.copy(root.code); root.copied = true; }
@@ -184,21 +189,21 @@ component CodeButton inherits Rectangle {
         triggered => { root.copied = false; }
     }
     row := HorizontalLayout {
-        padding-left: 10px;
-        padding-right: 12px;
-        spacing: 6px;
+        padding-left: root.compact ? 7px : 10px;
+        padding-right: root.compact ? 8px : 12px;
+        spacing: root.compact ? 4px : 6px;
         Image {
             source: @image-url("icons/copy.svg");
-            width: 14px;
-            height: 14px;
+            width: root.compact ? 12px : 14px;
+            height: self.width;
             y: (parent.height - self.height) / 2;
             colorize: Palette.accent-background;
         }
         Text {
             text: root.copied ? @tr("Copied") : root.code;
-            font-size: 13px;
+            font-size: root.compact ? 12px : 13px;
             font-weight: 600;
-            letter-spacing: root.copied ? 0px : 1px;
+            letter-spacing: root.copied || root.compact ? 0px : 1px;
             color: Theme.dark ? Palette.foreground : Palette.accent-background;
             vertical-alignment: center;
         }
@@ -440,6 +445,7 @@ component ConvRow inherits Rectangle {
     callback clicked();
     // Clic droit : ouvrir dans une fenêtre à part, gardée ou non au premier plan.
     callback detach(bool);
+    callback copy-code(string);
     height: 56px;
     ContextMenuArea {
         width: 100%;
@@ -503,6 +509,16 @@ component ConvRow inherits Rectangle {
                             : root.item.unread ? Palette.foreground.with-alpha(0.9) : Theme.muted;
                         overflow: elide;
                         horizontal-stretch: 1;
+                    }
+                    // Plus haut que la ligne de texte : il en déborde sans la décaler.
+                    if root.item.code != "" && !root.item.typing: Rectangle {
+                        width: pill.width;
+                        pill := CodeButton {
+                            y: (parent.height - self.height) / 2;
+                            compact: true;
+                            code: root.item.code;
+                            copy(c) => { root.copy-code(c); }
+                        }
                     }
                     if root.item.unread: VerticalLayout {
                         alignment: center;
@@ -1437,6 +1453,8 @@ export component MainWindow inherits Window {
     in property <bool> has-emoji-image;
     in property <string> status-text;
     in property <[ConvItem]> conversations;
+    // Code copié depuis la liste : (conversation, code).
+    callback copy-list-code(string, string);
     in-out property <string> filter;
     // Nouvelle version annoncée en haut de la liste ("" : aucune).
     in property <string> update-version;
@@ -1634,6 +1652,7 @@ export component MainWindow inherits Window {
                     item: c;
                     clicked => { root.open-conversation(c.id); }
                     detach(pin) => { root.detach-conversation(c.id, pin); }
+                    copy-code(code) => { root.copy-list-code(c.id, code); }
                 }
             }
         }

@@ -134,6 +134,14 @@ rcstalk --demo [--dark] [--no-taskbar] [--shots <folder>]
 
 ## Changelog
 
+### 0.1.20 (2026-12-22)
+
+**Added**
+
+- One-time codes can be copied straight from the conversation list: when the latest message
+  received contains a code, a small button shows it at the end of the line. One click copies it
+  and marks the message as read. The button goes away after 30 minutes.
+
 ### 0.1.19 (2026-12-22)
 
 **Changed**
@@ -367,7 +375,7 @@ Releases are not signed yet. The plan is to apply for free code signing provided
 
 ## Status and disclaimer
 
-RCSTalk is an early, personal project (v0.1.19). It relies on an unofficial,
+RCSTalk is an early, personal project (v0.1.20). It relies on an unofficial,
 reverse-engineered protocol that Google may change at any time. It is **not affiliated
 with or endorsed by Google**. Google Talk, Google Messages and Android are trademarks
 of Google LLC. Use at your own risk.

@@ -65,6 +65,8 @@ pub fn spawn(mut rx: UnboundedReceiver<Cmd>) {
 pub fn start(shots: Option<PathBuf>, video: Option<PathBuf>) {
     with(|s| {
         s.show_state("ready", "");
+        // Une minute après le code de la banque : son bouton est dans la liste.
+        s.clock = Some(at(0, 12, 5).as_micros());
         s.set_conversations(conversations());
         s.set_typing("daniel", true);
         s.main.window().set_size(LogicalSize::new(280.0, 560.0));
