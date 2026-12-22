@@ -2,7 +2,9 @@
 
 1. rcstalk --demo --shots captures/brut/light        (SLINT_SCALE_FACTOR=2)
 2. rcstalk --demo --dark --shots captures/brut/dark
-3. python captures/montage.py
+3. brut/light/selection.png : conversation d'Emma, « The view from the top » sélectionné à la souris
+   (--shots ne sait pas sélectionner ; capture de la fenêtre de --demo par PrintWindow)
+4. python captures/montage.py
 """
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
@@ -74,6 +76,28 @@ def place(canvas, im, x, y):
     canvas.alpha_composite(im, (x, y))
 
 
+def menu():
+    """Menu du clic droit d'un message. C'est un menu de Windows, absent des captures de Slint :
+    redessiné à l'échelle 2 d'après une capture à l'échelle 1 (mêmes entrées, mêmes mesures)."""
+    rows = ["Copy", "Copy whole message", None, "Search the web", None, "Forward…"]
+    w, h = 253 * S, (6 + sum(26 if r else 11 for r in rows)) * S
+    im = Image.new("RGBA", (w, h), (249, 249, 249, 255))
+    d = ImageDraw.Draw(im)
+    f, y = font(FONT, 15 * S), 3 * S
+    for r in rows:
+        if r:
+            d.text((45 * S, y + 12 * S), r, font=f, fill=(26, 26, 26), anchor="lm")
+            y += 26 * S
+        else:
+            d.line((11 * S, y + 5 * S, w - 11 * S, y + 5 * S), fill=(215, 215, 215), width=S)
+            y += 11 * S
+    mask = Image.new("L", im.size, 0)
+    ImageDraw.Draw(mask).rounded_rectangle((0, 0, w - 1, h - 1), 8 * S, fill=255)
+    im.putalpha(mask)
+    ImageDraw.Draw(im).rounded_rectangle((0, 0, w - 1, h - 1), 8 * S, outline=(200, 200, 200), width=1)
+    return im
+
+
 def with_alert(canvas, theme, alert, x, y, bottom):
     """« New conversation » raccourcie après un contact entier, et l'alerte dessous, alignée sur
     le bas des grandes fenêtres : rien ne se recouvre."""
@@ -101,10 +125,12 @@ def hero():
     d.text((122, 262), "A native, lightweight portable Windows client for your phone's SMS and RCS, in small windows inspired by Google Talk.",
            font=font(FONT, 38), fill=(70, 82, 104), anchor="lm")
     x, y = 120, 350
-    for im in (window("light", "list", "RCSTalk"), window("light", "conversation", "RCSTalk"),
+    for im in (window("light", "list", "RCSTalk"), window("light", "selection", "RCSTalk"),
                window("dark", "window", "Weekend Climbing Crew")):
         place(c, im, x, y)
         x += im.width + 80
+    # Clic droit sur le texte sélectionné ; le menu reste dans la fenêtre.
+    place(c, menu(), 120 + 560 + 80 + 20, y + 32 * S + 400)
     with_alert(c, "dark", window("light", "alert"), x, y, H - 120)
     c.convert("RGB").save(HERE / "rcstalk.png", optimize=True)
 
