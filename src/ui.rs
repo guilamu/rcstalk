@@ -2964,9 +2964,11 @@ fn label_rows(chat: &Chat, rows: std::ops::Range<usize>) {
 
 /// Place de l'heure au bout du texte, en lettres (jamais dessinées ni copiées) : « 21:54 »
 /// seule, ou avec les coches. Des lettres et non des espaces, qui ne comptent pas en fin de
-/// ligne, ni des chiffres, qui allongeraient un numéro de téléphone.
-const TIME_ROOM: &str = " nnnn";
-const TIME_ROOM_RECEIPT: &str = " nnnnnnn";
+/// ligne, ni des chiffres, qui allongeraient un numéro de téléphone. Largeurs pour le texte
+/// de 12 px (taille par défaut) : 35 et 58 px, soit l'heure (26), les coches (3 + 20) et 8 à
+/// 9 px d'écart avec le texte.
+const TIME_ROOM: &str = " nnnnr";
+const TIME_ROOM_RECEIPT: &str = " nnnnnnnn";
 
 /// Pose la date et l'heure d'une ligne, avec la place de l'heure dans la bulle.
 fn set_labels(item: &mut MsgItem, day: String, time: String) {
@@ -3317,11 +3319,11 @@ mod tests {
     fn place_de_l_heure() {
         let mut item = MsgItem { text: "Hi".into(), ..Default::default() };
         set_labels(&mut item, String::new(), "21:54".into());
-        assert_eq!(item.room, media::styled_body("Hi nnnn"));
+        assert_eq!(item.room, media::styled_body("Hi nnnnr"));
         // Nos messages : place des coches en plus.
         item.receipt = "sent".into();
         set_labels(&mut item, String::new(), "21:54".into());
-        assert_eq!(item.room, media::styled_body("Hi nnnnnnn"));
+        assert_eq!(item.room, media::styled_body("Hi nnnnnnnn"));
         // Sans heure, ou sans texte (image seule) : rien.
         set_labels(&mut item, String::new(), String::new());
         assert_eq!(item.room, slint::StyledText::default());

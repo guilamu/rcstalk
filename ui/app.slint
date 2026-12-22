@@ -123,7 +123,7 @@ component TimeStamp inherits Rectangle {
     width: row.preferred-width;
     height: row.preferred-height;
     row := HorizontalLayout {
-        spacing: 4px;
+        spacing: 3px;
         Text {
             text: root.time;
             font-size: 11px;
@@ -136,9 +136,10 @@ component TimeStamp inherits Rectangle {
                 source: root.receipt == "sent" ? @image-url("icons/receipt-sent.svg")
                     : root.receipt == "read" ? @image-url("icons/receipt-read.svg")
                     : @image-url("icons/receipt-delivered.svg");
-                // Marge d'une unité autour du dessin (sinon le bas des ronds était coupé à
-                // 125 %). 12 px : 15 pixels entiers à 125 %, 18 à 150 %.
-                width: root.receipt == "sent" ? 12px : 18.75px;
+                // Multiples de 4 px (pixels entiers à 125, 150 et 175 %) et exactement les
+                // proportions du viewBox (33 × 33, 55 × 33) : sinon Slint étire l'icône d'un
+                // pixel, et une colonne du bord est dessinée deux fois.
+                width: root.receipt == "sent" ? 12px : 20px;
                 height: 12px;
                 colorize: root.receipt == "read" ? root.ink : root.ink.with-alpha(root.faded);
                 accessible-role: image;
