@@ -137,6 +137,12 @@ rcstalk --demo [--dark] [--no-taskbar] [--shots <folder>]
 
 ## Changelog
 
+### 0.1.25 (2026-12-22)
+
+**Fixed**
+
+- The save arrow on a file you sent was hard to see against the bubble color.
+
 ### 0.1.24 (2026-12-22)
 
 **Fixed**
@@ -409,7 +415,7 @@ Releases are not signed yet. The plan is to apply for free code signing provided
 
 ## Status and disclaimer
 
-RCSTalk is an early, personal project (v0.1.24). It relies on an unofficial,
+RCSTalk is an early, personal project (v0.1.25). It relies on an unofficial,
 reverse-engineered protocol that Google may change at any time. It is **not affiliated
 with or endorsed by Google**. Google Talk, Google Messages and Android are trademarks
 of Google LLC. Use at your own risk.
