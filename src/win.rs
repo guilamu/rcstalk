@@ -271,6 +271,44 @@ pub fn system_dark() -> bool {
     personalize_dword("AppsUseLightTheme") == Some(0)
 }
 
+/// Menus dessinés par Windows (clic droit, icône près de l'horloge, barre de titre), clairs ou
+/// sombres : réglage du thème de RCSTalk (0 celui de Windows, 1 clair, 2 sombre). Windows les
+/// laisse clairs sans cela, et n'a pas de fonction documentée : `SetPreferredAppMode` et
+/// `FlushMenuThemes` de uxtheme n'ont qu'un numéro (135 et 136). Avant Windows 10 1903, le 135
+/// est une autre fonction : les menus y restent clairs.
+pub fn set_menu_theme(theme: i32) {
+    use windows_sys::Wdk::System::SystemServices::RtlGetVersion;
+    use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
+    use windows_sys::Win32::System::SystemInformation::OSVERSIONINFOW;
+    const FOLLOW_WINDOWS: i32 = 1;
+    const FORCE_DARK: i32 = 2;
+    const FORCE_LIGHT: i32 = 3;
+    let mode = match theme {
+        1 => FORCE_LIGHT,
+        2 => FORCE_DARK,
+        _ => FOLLOW_WINDOWS,
+    };
+    unsafe {
+        let mut v = OSVERSIONINFOW { dwOSVersionInfoSize: size_of::<OSVERSIONINFOW>() as u32, ..Default::default() };
+        if RtlGetVersion(&mut v) != 0 || v.dwBuildNumber < 18362 {
+            return;
+        }
+        let dll = LoadLibraryExW(wide("uxtheme.dll").as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if dll.is_null() {
+            return;
+        }
+        // Un numéro au lieu d'un nom : la « chaîne » est le numéro lui-même.
+        let set_mode = GetProcAddress(dll, std::ptr::without_provenance(135));
+        let flush = GetProcAddress(dll, std::ptr::without_provenance(136));
+        if let (Some(set_mode), Some(flush)) = (set_mode, flush) {
+            let set_mode: unsafe extern "system" fn(i32) -> i32 = std::mem::transmute(set_mode);
+            let flush: unsafe extern "system" fn() = std::mem::transmute(flush);
+            set_mode(mode);
+            flush();
+        }
+    }
+}
+
 /// La barre des tâches est claire (l'icône monochrome doit alors être foncée).
 pub fn taskbar_light() -> bool {
     personalize_dword("SystemUsesLightTheme") == Some(1)

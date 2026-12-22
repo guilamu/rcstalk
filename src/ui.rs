@@ -2585,6 +2585,7 @@ impl State {
     }
 
     fn apply_theme(&self, now: bool) {
+        win::set_menu_theme(self.settings.theme);
         let Some(dark) = self.theme_dark(now) else { return };
         self.main.invoke_set_dark(dark);
         for chat in self.chats.values() {

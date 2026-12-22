@@ -137,6 +137,13 @@ rcstalk --demo [--dark] [--no-taskbar] [--shots <folder>]
 
 ## Changelog
 
+### 0.1.22 (2026-12-22)
+
+**Changed**
+
+- Right-click menus are dark when the app is dark (they stayed white). They follow the theme chosen
+  in Settings, or Windows. Needs Windows 10 version 1903 or later.
+
 ### 0.1.21 (2026-12-22)
 
 **Added**
@@ -388,7 +395,7 @@ Releases are not signed yet. The plan is to apply for free code signing provided
 
 ## Status and disclaimer
 
-RCSTalk is an early, personal project (v0.1.21). It relies on an unofficial,
+RCSTalk is an early, personal project (v0.1.22). It relies on an unofficial,
 reverse-engineered protocol that Google may change at any time. It is **not affiliated
 with or endorsed by Google**. Google Talk, Google Messages and Android are trademarks
 of Google LLC. Use at your own risk.
