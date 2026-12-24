@@ -60,7 +60,7 @@ export struct MsgItem {
     // On peut y répondre et y réagir (RCS, message arrivé chez le destinataire ou chez nous).
     can-answer: bool,
     // Message pas parti : pourquoi ("" : tout va bien), s'il peut être renvoyé, et s'il n'existe
-    // que dans RCSTalk (il peut alors revenir dans le champ).
+    // que dans RCSTalk (son texte peut alors revenir dans le champ, ou son fichier être retiré).
     failure: string,
     can-retry: bool,
     unsent: bool,
@@ -1080,6 +1080,23 @@ component UnreadBar inherits Rectangle {
     }
 }
 
+// État de la connexion, en bas de la liste et des fenêtres de conversation.
+component StatusLine inherits VerticalLayout {
+    in property <string> text;
+    Separator { }
+    HorizontalLayout {
+        height: 24px;
+        padding-left: 10px;
+        padding-right: 10px;
+        Muted {
+            text: root.text;
+            overflow: elide;
+            vertical-alignment: center;
+            horizontal-alignment: center;
+        }
+    }
+}
+
 // Messages ouvert ailleurs : même ligne que celle d'une nouvelle version.
 component TakeoverBar inherits Rectangle {
     height: 36px;
@@ -1323,10 +1340,6 @@ component ChatPane inherits Rectangle {
                     focus-on-click: false;
                     focus-on-tab-navigation: false;
                     capture-key-pressed(e) => {
-                        if e.text == Key.Escape {
-                            root.close-search();
-                            return accept;
-                        }
                         if e.text == Key.Return && e.modifiers.shift {
                             root.search-step(false);
                             return accept;
@@ -1471,7 +1484,7 @@ component ChatPane inherits Rectangle {
                                     vertical-alignment: center;
                                     wrap: word-wrap;
                                 }
-                                Rectangle {
+                                if !m.unsent: Rectangle {
                                     x: parent.width - self.width - 4px;
                                     y: parent.height - self.height - 4px;
                                     width: 28px;
@@ -1505,7 +1518,7 @@ component ChatPane inherits Rectangle {
                                         faded: 0.85;
                                     }
                                 }
-                                MediaMenu {
+                                if !m.unsent: MediaMenu {
                                     x: 0;
                                     y: 0;
                                     width: parent.width;
@@ -1582,7 +1595,7 @@ component ChatPane inherits Rectangle {
                                             faded: m.ours ? 0.80 : 0.70;
                                         }
                                     }
-                                    IconButton {
+                                    if !m.unsent: IconButton {
                                         width: 28px;
                                         height: 28px;
                                         icon-size: 16px;
@@ -1594,7 +1607,7 @@ component ChatPane inherits Rectangle {
                                         clicked => { root.save-media(p.key); }
                                     }
                                 }
-                                MediaMenu {
+                                if !m.unsent: MediaMenu {
                                     x: 0;
                                     y: 0;
                                     width: parent.width;
@@ -1777,7 +1790,7 @@ component ChatPane inherits Rectangle {
                             alignment: end;
                             spacing: 14px;
                             if m.unsent: LinkButton {
-                                text: @tr("Edit");
+                                text: m.text != "" ? @tr("Edit") : @tr("Remove");
                                 clicked => { root.edit(m.id); }
                             }
                             LinkButton {
@@ -1990,10 +2003,6 @@ component ChatPane inherits Rectangle {
                 capture-key-pressed(e) => {
                     if e.modifiers.control && (e.text == "f" || e.text == "F") {
                         root.open-search();
-                        return accept;
-                    }
-                    if e.text == Key.Escape && root.reply-id != "" {
-                        root.cancel-reply();
                         return accept;
                     }
                     if !root.read-only && e.modifiers.control && (e.text == "v" || e.text == "V") {
@@ -2763,25 +2772,29 @@ export component MainWindow inherits Window {
             }
         }
 
-        if root.state == "ready" && root.view == "settings": SettingsPane {
+        // Échap revient à la liste, une fois fermée la liste déroulante qui serait ouverte.
+        if root.state == "ready" && root.view == "settings": FocusScope {
             vertical-stretch: 1;
-            show-back: true;
-            back => { root.back-to-list(); }
-        }
-
-        if root.state == "ready" && root.status-text != "": VerticalLayout {
-            Separator { }
-            HorizontalLayout {
-                height: 24px;
-                padding-left: 10px;
-                padding-right: 10px;
-                Muted {
-                    text: root.status-text;
-                    overflow: elide;
-                    vertical-alignment: center;
-                    horizontal-alignment: center;
+            focus-on-click: false;
+            focus-on-tab-navigation: false;
+            init => { self.focus(); }
+            key-pressed(e) => {
+                if e.text == Key.Escape {
+                    root.back-to-list();
+                    return accept;
+                }
+                reject
+            }
+            VerticalLayout {
+                SettingsPane {
+                    show-back: true;
+                    back => { root.back-to-list(); }
                 }
             }
+        }
+
+        if root.state == "ready" && root.status-text != "": StatusLine {
+            text: root.status-text;
         }
 
         if root.state == "connecting" || root.state == "error": VerticalLayout {
@@ -2831,6 +2844,8 @@ export component ChatWindow inherits Window {
     in-out property <bool> pinned;
     in-out property <bool> settled: true;
     in property <string> info;
+    // Ce qui ne va pas dans la connexion ("" : rien).
+    in property <string> status;
     in property <bool> has-pending;
     in property <image> pending-image;
     in property <string> pending-label;
@@ -2884,62 +2899,68 @@ export component ChatWindow inherits Window {
     min-height: 240px;
     always-on-top: root.pinned;
 
-    ChatPane {
-        show-back: false;
-        show-pin: true;
-        name: root.name;
-        messages: root.messages;
-        typing: root.typing;
-        typing-label: root.typing-label;
-        error: root.error;
-        read-only: root.read-only;
-        scroll-tick: root.scroll-tick;
-        follow-tick: root.follow-tick;
-        unseen <=> root.unseen;
-        has-older: root.has-older;
-        loading-older: root.loading-older;
-        older-tick: root.older-tick;
-        draft <=> root.draft;
-        pinned <=> root.pinned;
-        settled <=> root.settled;
-        info: root.info;
-        send(t) => { root.send(t); }
-        load-older => { root.load-older(); }
-        open-link(l) => { root.open-link(l); }
-        open-media(id) => { root.open-media(id); }
-        save-media(id) => { root.save-media(id); }
-        show-message(id) => { root.show-message(id); }
-        attach => { root.attach(); }
-        copy-code(c) => { root.copy-code(c); }
-        copy-image(id) => { root.copy-image(id); }
-        web-search(copied) => { root.web-search(copied); }
-        forward(t) => { root.forward(t); }
-        has-pending: root.has-pending;
-        pending-image: root.pending-image;
-        pending-label: root.pending-label;
-        pending-file: root.pending-file;
-        drop-hint: root.drop-hint;
-        reply-id: root.reply-id;
-        reply-author: root.reply-author;
-        reply-text: root.reply-text;
-        focus-tick: root.focus-tick;
-        reply(id) => { root.reply(id); }
-        cancel-reply => { root.cancel-reply(); }
-        react(id, e) => { root.react(id, e); }
-        retry(id) => { root.retry(id); }
-        edit(id) => { root.edit(id); }
-        send-pending => { root.send-pending(); }
-        cancel-pending => { root.cancel-pending(); }
-        searching <=> root.searching;
-        search-text <=> root.search-text;
-        search-status: root.search-status;
-        search-can-older: root.search-can-older;
-        search-changed(t) => { root.search-changed(t); }
-        search-step(o) => { root.search-step(o); }
-        search-older => { root.search-older(); }
-        search-close => { root.search-close(); }
-        paste-image => { return root.paste-image(); }
-        image-width(w) => { root.image-width(w); }
+    VerticalLayout {
+        ChatPane {
+            vertical-stretch: 1;
+            show-back: false;
+            show-pin: true;
+            name: root.name;
+            messages: root.messages;
+            typing: root.typing;
+            typing-label: root.typing-label;
+            error: root.error;
+            read-only: root.read-only;
+            scroll-tick: root.scroll-tick;
+            follow-tick: root.follow-tick;
+            unseen <=> root.unseen;
+            has-older: root.has-older;
+            loading-older: root.loading-older;
+            older-tick: root.older-tick;
+            draft <=> root.draft;
+            pinned <=> root.pinned;
+            settled <=> root.settled;
+            info: root.info;
+            send(t) => { root.send(t); }
+            load-older => { root.load-older(); }
+            open-link(l) => { root.open-link(l); }
+            open-media(id) => { root.open-media(id); }
+            save-media(id) => { root.save-media(id); }
+            show-message(id) => { root.show-message(id); }
+            attach => { root.attach(); }
+            copy-code(c) => { root.copy-code(c); }
+            copy-image(id) => { root.copy-image(id); }
+            web-search(copied) => { root.web-search(copied); }
+            forward(t) => { root.forward(t); }
+            has-pending: root.has-pending;
+            pending-image: root.pending-image;
+            pending-label: root.pending-label;
+            pending-file: root.pending-file;
+            drop-hint: root.drop-hint;
+            reply-id: root.reply-id;
+            reply-author: root.reply-author;
+            reply-text: root.reply-text;
+            focus-tick: root.focus-tick;
+            reply(id) => { root.reply(id); }
+            cancel-reply => { root.cancel-reply(); }
+            react(id, e) => { root.react(id, e); }
+            retry(id) => { root.retry(id); }
+            edit(id) => { root.edit(id); }
+            send-pending => { root.send-pending(); }
+            cancel-pending => { root.cancel-pending(); }
+            searching <=> root.searching;
+            search-text <=> root.search-text;
+            search-status: root.search-status;
+            search-can-older: root.search-can-older;
+            search-changed(t) => { root.search-changed(t); }
+            search-step(o) => { root.search-step(o); }
+            search-older => { root.search-older(); }
+            search-close => { root.search-close(); }
+            paste-image => { return root.paste-image(); }
+            image-width(w) => { root.image-width(w); }
+        }
+        if root.status != "": StatusLine {
+            text: root.status;
+        }
     }
 }
 

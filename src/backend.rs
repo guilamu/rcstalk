@@ -1,8 +1,8 @@
 //! Côté réseau : session, association, flux d'événements et appels au téléphone.
 //! Tourne dans un fil à part (runtime tokio) et parle à l'interface par `ui::post`.
 
-use std::path::{Path, PathBuf};
-
+use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering::SeqCst};
 
 use gmessages_proto::{
@@ -96,12 +96,30 @@ pub enum Cmd {
     CopyImage { conv_id: String, media: Box<Media> },
     /// Boîte « Enregistrer sous », puis téléchargement. `parent` : poignée de la fenêtre.
     SaveMedia { conv_id: String, media: Box<Media>, parent: isize, busy: Busy },
-    /// Boîte « Ouvrir », puis envoi du fichier choisi.
-    PickAndSend { conv: Box<Conversation>, parent: isize, busy: Busy },
-    /// Envoi d'une image collée (RGBA).
-    SendImage { conv: Box<Conversation>, width: usize, height: usize, rgba: Vec<u8>, busy: Busy },
-    /// Envoi de fichiers déposés sur la fenêtre.
-    SendFiles { conv: Box<Conversation>, paths: Vec<PathBuf>, busy: Busy },
+    /// Boîte « Ouvrir » ; le fichier choisi revient à l'interface (`ui::State::file_picked`).
+    PickFile { conv: Box<Conversation>, parent: isize, busy: Busy },
+    /// Fichier, image collée ou pièce jointe reprise. `tmp_id` : comme pour `Send`.
+    SendFile { tmp_id: String, conv: Box<Conversation>, source: Source, reply_to: Option<String>, busy: Busy },
+    /// Vignette d'une image en partance, lue sur ce PC (`key`, `scale` : comme `FetchImage`).
+    LocalImage { conv_id: String, key: String, source: Source, scale: f32 },
+}
+
+/// D'où vient un fichier à envoyer. Gardé avec sa bulle, pour « Réessayer ».
+#[derive(Clone)]
+pub enum Source {
+    /// Fichier choisi ou déposé, relu à chaque essai.
+    Path(PathBuf),
+    /// Image collée.
+    Pasted(Arc<Pasted>),
+    /// Pièce jointe d'un message que le téléphone n'a pas pu envoyer, reprise chez lui.
+    Phone(Box<Media>),
+}
+
+/// Image collée, en RGBA.
+pub struct Pasted {
+    pub width: usize,
+    pub height: usize,
+    pub rgba: Vec<u8>,
 }
 
 pub fn spawn(rx: UnboundedReceiver<Cmd>) {
@@ -435,7 +453,7 @@ async fn wait_retry(rx: &mut UnboundedReceiver<Cmd>, delay: Option<std::time::Du
                 }
                 // Pas connecté : dissocier revient à oublier la session.
                 Some(Cmd::Unpair) => return Some(true),
-                Some(Cmd::Send { tmp_id, .. }) => {
+                Some(Cmd::Send { tmp_id, .. } | Cmd::SendFile { tmp_id, .. }) => {
                     ui::post(move |s| {
                         s.send_failed(&tmp_id, crate::i18n::tr("Not connected to the phone: message not sent."), true)
                     });
@@ -458,10 +476,13 @@ async fn wait_retry(rx: &mut UnboundedReceiver<Cmd>, delay: Option<std::time::Du
                 Some(Cmd::OpenMedia { conv_id, .. } | Cmd::CopyImage { conv_id, .. } | Cmd::SaveMedia { conv_id, .. }) => {
                     ui::post(move |s| s.chat_error(&conv_id, crate::i18n::tr("Not connected to the phone.")));
                 }
-                Some(Cmd::PickAndSend { conv, .. } | Cmd::SendImage { conv, .. } | Cmd::SendFiles { conv, .. }) => {
+                Some(Cmd::PickFile { conv, .. }) => {
                     ui::post(move |s| {
                         s.chat_error(&conv.id, crate::i18n::tr("Not connected to the phone: message not sent."))
                     });
+                }
+                Some(Cmd::LocalImage { conv_id, key, source, scale }) => {
+                    tokio::spawn(local_image(conv_id, key, source, scale));
                 }
                 Some(_) => {}
             },
@@ -647,7 +668,7 @@ async fn run(mut rx: UnboundedReceiver<Cmd>) {
             s.set_footer(crate::i18n::tr("Loading conversations…"));
             s.reload_open_chats();
         });
-        let send_tx = spawn_sender(client.clone());
+        let queues = Queues { texts: spawn_sender(client.clone()), files: spawn_sender(client.clone()) };
         {
             let c = client.clone();
             tokio::spawn(load_conversations(c));
@@ -683,7 +704,7 @@ async fn run(mut rx: UnboundedReceiver<Cmd>) {
                         logged_out = true;
                         break;
                     }
-                    Some(c) => handle_cmd(&client, &send_tx, c),
+                    Some(c) => handle_cmd(&client, &queues, c),
                 },
             }
         }
@@ -700,7 +721,7 @@ async fn run(mut rx: UnboundedReceiver<Cmd>) {
             }
         } else if !logged_out {
             // Flux coupé sans fin de session : on patiente avant de se reconnecter.
-            ui::post(|s| s.set_footer(crate::i18n::tr("Connection lost, reconnecting…")));
+            ui::post(|s| s.set_link(crate::i18n::tr("Connection lost, reconnecting…")));
             tokio::time::sleep(std::time::Duration::from_secs(5)).await;
         }
     }
@@ -709,32 +730,54 @@ async fn run(mut rx: UnboundedReceiver<Cmd>) {
 /// Messages demandés à l'ouverture d'une conversation, puis à chaque « Charger plus ».
 const MESSAGES_PAGE: i64 = 50;
 
-/// Message dans la file d'envoi. `_busy` : une mise à jour attend qu'il soit parti.
+/// Message dans une file d'envoi. `_busy` : une mise à jour attend qu'il soit parti.
 struct Outbound {
     tmp_id: String,
     conv: Conversation,
-    text: String,
+    what: What,
     reply_to: Option<String>,
     _busy: Busy,
 }
 
+enum What {
+    Text(String),
+    File(Source),
+}
+
 type SendQueue = tokio::sync::mpsc::UnboundedSender<Outbound>;
 
-/// Une seule tâche envoie, dans l'ordre où les messages ont été tapés.
+/// Files d'envoi : un gros fichier ne retient pas les textes écrits après lui.
+struct Queues {
+    texts: SendQueue,
+    files: SendQueue,
+}
+
+/// Une seule tâche par file envoie, dans l'ordre où les messages ont été confiés.
 fn spawn_sender(client: Client) -> SendQueue {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Outbound>();
     let session = generation();
     tokio::spawn(async move {
         while let Some(m) = rx.recv().await {
-            let mut msg = OutgoingMessage::new(&m.conv, m.text.clone());
-            msg.reply_to = m.reply_to.clone();
-            msg.tmp_id = Some(m.tmp_id.clone());
-            let failed = match client.send_message(msg).await {
-                Ok(o) if o.result == SendResult::Accepted => None,
-                Ok(o) => Some((refusal(o.result), true)),
-                Err(e) => Some((crate::i18n::trf("Sending failed: {}", &[&e]), false)),
+            let tmp_id = m.tmp_id;
+            let ready = match m.what {
+                What::Text(text) => Ok(OutgoingMessage::new(&m.conv, text)),
+                What::File(source) => {
+                    upload(&client, source).await.map(|f| OutgoingMessage::new(&m.conv, "").with_media(f))
+                }
             };
-            let tmp_id = m.tmp_id.clone();
+            let failed = match ready {
+                Ok(mut msg) => {
+                    msg.reply_to = m.reply_to;
+                    msg.tmp_id = Some(tmp_id.clone());
+                    match client.send_message(msg).await {
+                        Ok(o) if o.result == SendResult::Accepted => None,
+                        Ok(o) => Some((refusal(o.result), true)),
+                        Err(e) => Some((crate::i18n::trf("Sending failed: {}", &[&e]), false)),
+                    }
+                }
+                // Le téléphone n'en a rien su.
+                Err(e) => Some((crate::i18n::trf("Sending failed: {}", &[&e]), true)),
+            };
             post_gen(session, move |s| match failed {
                 None => s.send_accepted(&tmp_id),
                 Some((error, refused)) => s.send_failed(&tmp_id, &error, refused),
@@ -769,8 +812,8 @@ fn handle_event(client: &Client, ev: Event) {
                 refresh(client);
             } else {
                 let silent = SILENT.load(SeqCst);
-                let footer = if silent { crate::i18n::tr("The phone is not responding") } else { "" };
-                ui::post(move |s| s.back_online(footer));
+                let link = if silent { crate::i18n::tr("The phone is not responding") } else { "" };
+                ui::post(move |s| s.back_online(link));
             }
         }
         // RCSTalk a la main : connexion, reconnexion complète ou « Utiliser ici ».
@@ -778,7 +821,7 @@ fn handle_event(client: &Client, ev: Event) {
             SILENT.store(false, SeqCst);
             ui::post(|s| {
                 s.set_elsewhere(false);
-                s.set_footer("");
+                s.set_link("");
             });
             if REFRESH.swap(false, SeqCst) {
                 refresh(client);
@@ -786,7 +829,7 @@ fn handle_event(client: &Client, ev: Event) {
         }
         Event::PhoneResponding => {
             SILENT.store(false, SeqCst);
-            ui::post(|s| s.set_footer(""));
+            ui::post(|s| s.set_link(""));
         }
         Event::ConversationUpdated(c) => ui::post(move |s| s.upsert_conversation(*c)),
         Event::MessageUpserted { message, .. }
@@ -809,13 +852,13 @@ fn handle_event(client: &Client, ev: Event) {
         Event::SessionChanged(sess) => save_session(&sess),
         Event::PhoneNotResponding => {
             SILENT.store(true, SeqCst);
-            ui::post(|s| s.set_footer(crate::i18n::tr("The phone is not responding")));
+            ui::post(|s| s.set_link(crate::i18n::tr("The phone is not responding")));
         }
         Event::Disconnected { retry_in, .. } => {
             // Le début de la coupure, pas chacun des essais manqués.
             let _ = CUT.compare_exchange(0, Timestamp::now().as_micros(), SeqCst, SeqCst);
             let msg = crate::i18n::trf("Connection lost, retrying in {} s", &[&retry_in.as_secs()]);
-            ui::post(move |s| s.set_footer(&msg));
+            ui::post(move |s| s.set_link(&msg));
         }
         // Messages ouvert dans un autre navigateur : on ne lui reprend pas la main d'office, sinon
         // chacun la reprend à l'autre sans fin. Court délai : l'alerte peut viser notre propre
@@ -863,7 +906,7 @@ fn use_here(client: &Client) {
             let msg = crate::i18n::trf("Connection failed: {}", &[&e]);
             post_gen(session, move |s| {
                 s.set_elsewhere(true);
-                s.set_footer(&msg);
+                s.set_link(&msg);
             });
         }
     });
@@ -879,16 +922,11 @@ fn post_gen(session: u64, f: impl FnOnce(&mut ui::State) + Send + 'static) {
     });
 }
 
-fn handle_cmd(client: &Client, send_tx: &SendQueue, cmd: Cmd) {
+fn handle_cmd(client: &Client, queues: &Queues, cmd: Cmd) {
     let c = client.clone();
     let session = generation();
     // Écrire d'ici, c'est vouloir s'en servir ici : la main est reprise juste avant l'envoi.
-    if client.is_passive()
-        && matches!(
-            cmd,
-            Cmd::Send { .. } | Cmd::React { .. } | Cmd::PickAndSend { .. } | Cmd::SendImage { .. } | Cmd::SendFiles { .. }
-        )
-    {
+    if client.is_passive() && matches!(cmd, Cmd::Send { .. } | Cmd::React { .. } | Cmd::SendFile { .. }) {
         use_here(client);
     }
     match cmd {
@@ -931,7 +969,13 @@ fn handle_cmd(client: &Client, send_tx: &SendQueue, cmd: Cmd) {
             });
         }
         Cmd::Send { tmp_id, conv, text, reply_to, busy } => {
-            let _ = send_tx.send(Outbound { tmp_id, conv, text, reply_to, _busy: busy });
+            let _ = queues.texts.send(Outbound { tmp_id, conv, what: What::Text(text), reply_to, _busy: busy });
+        }
+        Cmd::SendFile { tmp_id, conv, source, reply_to, busy } => {
+            let _ = queues.files.send(Outbound { tmp_id, conv: *conv, what: What::File(source), reply_to, _busy: busy });
+        }
+        Cmd::LocalImage { conv_id, key, source, scale } => {
+            tokio::spawn(local_image(conv_id, key, source, scale));
         }
         Cmd::React { conv, msg_id, emoji, op } => {
             tokio::spawn(async move {
@@ -1036,50 +1080,13 @@ fn handle_cmd(client: &Client, send_tx: &SendQueue, cmd: Cmd) {
                 }
             });
         }
-        Cmd::PickAndSend { conv, parent, busy } => {
+        Cmd::PickFile { conv, parent, busy } => {
             tokio::spawn(async move {
-                let _busy = busy;
-                let id = conv.id.clone();
-                if let Err(e) = pick_and_send(&c, &conv, parent).await {
-                    let msg = crate::i18n::trf("Sending failed: {}", &[&e]);
-                    ui::post(move |s| s.chat_error(&id, &msg));
-                }
-            });
-        }
-        Cmd::SendImage { conv, width, height, rgba, busy } => {
-            tokio::spawn(async move {
-                let _busy = busy;
-                let id = conv.id.clone();
-                let png = tokio::task::spawn_blocking(move || media::encode_png(width, height, rgba))
-                    .await
-                    .ok()
-                    .flatten();
-                let result = match png {
-                    Some(png) if png.len() as u64 > media::SEND_MAX_BYTES => {
-                        Err(crate::i18n::tr("the image is too large to send.").to_string())
-                    }
-                    Some(png) => send_file(&c, &conv, png, "image.png", "image/png").await,
-                    None => Err(crate::i18n::tr("the pasted image could not be read.").to_string()),
-                };
-                if let Err(e) = result {
-                    let msg = crate::i18n::trf("Sending failed: {}", &[&e]);
-                    ui::post(move |s| s.chat_error(&id, &msg));
-                }
-            });
-        }
-        Cmd::SendFiles { conv, paths, busy } => {
-            tokio::spawn(async move {
-                let _busy = busy;
-                // L'un après l'autre, dans l'ordre ; un échec n'arrête pas les suivants.
-                let mut failed = Vec::new();
-                for path in &paths {
-                    if let Err(e) = send_path(&c, &conv, path).await {
-                        failed.push(format!("{} ({e})", media::file_name(path)));
-                    }
-                }
-                if !failed.is_empty() {
-                    let msg = crate::i18n::trf("Sending failed: {}", &[&failed.join(", ")]);
-                    ui::post(move |s| s.chat_error(&conv.id, &msg));
+                if let Some(path) = pick_file(parent).await {
+                    ui::post(move |s| {
+                        s.file_picked(*conv, path);
+                        drop(busy);
+                    });
                 }
             });
         }
@@ -1187,9 +1194,9 @@ async fn save_media(c: &Client, m: &Media, parent: isize, conv_id: &str) -> Resu
     result
 }
 
-/// Boîte « Ouvrir », puis envoi.
-async fn pick_and_send(c: &Client, conv: &Conversation, parent: isize) -> Result<(), String> {
-    let picked = tokio::task::spawn_blocking(move || {
+/// Boîte « Ouvrir » (`None` : annulée).
+async fn pick_file(parent: isize) -> Option<PathBuf> {
+    tokio::task::spawn_blocking(move || {
         let mut d = rfd::FileDialog::new();
         if parent != 0 {
             d = d.set_parent(&win::Parent(parent));
@@ -1197,38 +1204,55 @@ async fn pick_and_send(c: &Client, conv: &Conversation, parent: isize) -> Result
         d.pick_file()
     })
     .await
-    .map_err(|e| e.to_string())?;
-    let Some(path) = picked else { return Ok(()) };
-    send_path(c, conv, &path).await
+    .ok()
+    .flatten()
 }
 
-/// Lit un fichier et l'envoie dans la conversation.
-async fn send_path(c: &Client, conv: &Conversation, path: &Path) -> Result<(), String> {
-    let len = tokio::fs::metadata(path).await.map_err(|e| e.to_string())?.len();
-    if len > media::SEND_MAX_BYTES {
-        return Err(crate::i18n::trf("file too large (more than {} MB).", &[&(media::SEND_MAX_BYTES >> 20)]));
-    }
-    let data = tokio::fs::read(path).await.map_err(|e| e.to_string())?;
-    send_file(c, conv, data, &media::file_name(path), media::mime_for_path(path)).await
-}
-
-/// Chiffre et dépose le fichier, puis l'envoie dans la conversation.
-async fn send_file(c: &Client, conv: &Conversation, data: Vec<u8>, name: &str, mime: &str) -> Result<(), String> {
-    let id = conv.id.clone();
-    ui::post(move |s| s.chat_info(&id, crate::i18n::tr("Sending the file…")));
-    let result = async {
-        let m = c.upload_media(&data, name, mime).await.map_err(|e| e.to_string())?;
-        let o = c
-            .send_message(OutgoingMessage::new(conv, "").with_media(m))
-            .await
-            .map_err(|e| e.to_string())?;
-        if o.result != SendResult::Accepted {
-            return Err(crate::i18n::trf("Sending refused by the phone ({}).", &[&format!("{:?}", o.result)]));
+/// Lit un fichier à envoyer, le chiffre et le dépose : prêt à joindre à un message.
+async fn upload(c: &Client, source: Source) -> Result<Media, String> {
+    let (data, name, mime) = match source {
+        Source::Path(path) => {
+            let len = tokio::fs::metadata(&path).await.map_err(|e| e.to_string())?.len();
+            if len > media::SEND_MAX_BYTES {
+                return Err(crate::i18n::trf("file too large (more than {} MB).", &[&(media::SEND_MAX_BYTES >> 20)]));
+            }
+            let data = tokio::fs::read(&path).await.map_err(|e| e.to_string())?;
+            (data, media::file_name(&path), media::mime_for_path(&path).to_string())
         }
-        Ok(())
+        Source::Pasted(i) => {
+            let png = tokio::task::spawn_blocking(move || media::encode_png(i.width, i.height, &i.rgba))
+                .await
+                .ok()
+                .flatten()
+                .ok_or_else(|| crate::i18n::tr("the pasted image could not be read.").to_string())?;
+            if png.len() as u64 > media::SEND_MAX_BYTES {
+                return Err(crate::i18n::tr("the image is too large to send.").into());
+            }
+            (png, media::PASTED_NAME.to_string(), "image/png".to_string())
+        }
+        Source::Phone(m) => (download(c, &m).await?, m.file_name.clone(), m.mime_type().to_string()),
+    };
+    c.upload_media(&data, &name, &mime).await.map_err(|e| e.to_string())
+}
+
+/// Vignette d'une image en partance. Illisible ou trop grosse : la bulle garde « Image ».
+async fn local_image(conv_id: String, key: String, source: Source, scale: f32) {
+    let Ok(_slot) = THUMB_SLOTS.acquire().await else { return };
+    let thumb = tokio::task::spawn_blocking(move || match source {
+        Source::Path(p) => {
+            if std::fs::metadata(&p).ok()?.len() > THUMB_SOURCE_MAX as u64 {
+                return None;
+            }
+            media::thumbnail(&std::fs::read(&p).ok()?, scale)
+        }
+        Source::Pasted(i) => media::thumbnail_rgba(i.width, i.height, &i.rgba, scale),
+        // Demandée au téléphone, comme les images reçues.
+        Source::Phone(_) => None,
+    })
+    .await
+    .ok()
+    .flatten();
+    if let Some(t) = thumb {
+        ui::post(move |s| s.image_loaded(&conv_id, &key, t));
     }
-    .await;
-    let id = conv.id.clone();
-    ui::post(move |s| s.chat_info(&id, ""));
-    result
 }

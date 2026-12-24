@@ -68,6 +68,7 @@ fn main() -> Result<(), slint::PlatformError> {
     } else {
         settings::Settings::load()
     };
+    win::init_windows()?;
     let main = MainWindow::new()?;
     i18n::set(&settings.language);
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();

@@ -2,7 +2,7 @@
 
 **A native, lightweight portable Windows client for your phone's SMS and RCS, in small windows inspired by Google Talk.**
 
-**Current version: v0.1.31** · [Download for Windows](https://github.com/guilamu/rcstalk/releases/latest) (portable .exe)
+**Current version: v0.1.32** · [Download for Windows](https://github.com/guilamu/rcstalk/releases/latest) (portable .exe)
 
 ![RCSTalk: conversation list, a conversation, a separate group window, a new conversation and an alert](captures/rcstalk.png)
 
@@ -47,8 +47,9 @@ and RCS:
   Older messages load on demand.
 - **Reactions** and **quoted replies**: right-click a message to react or reply to it (RCS
   conversations only). A click on a quote goes to the original message.
-- Messages can have **several lines** (Shift+Enter). They show up as soon as you send them, and one that
-  could not be sent says why, with "Retry" and "Edit" under it.
+- Messages can have **several lines** (Shift+Enter). Texts, images and files show up as soon as you send
+  them, and one that could not be sent says why, with "Retry" and "Edit" (or "Remove") under it.
+- **Keyboard**: Ctrl+N starts a new conversation, Escape goes back to the list and keeps your draft.
 - Reading further up? New messages do not move the view: a "↓" button takes you back down, with a dot
   when something new has arrived.
 - **Images** are shown as thumbnails. **Files** can be opened or saved. **Links** are
@@ -150,6 +151,22 @@ rcstalk --demo [--dark] [--no-taskbar] [--shots <folder>]
 ```
 
 ## Changelog
+
+### 0.1.32 (2026-12-24)
+
+**Added**
+
+- Images and files show up in the conversation as soon as you send them. One that could not be sent stays
+  there with the reason, "Retry" and "Remove". A large file no longer holds back the texts written after it.
+- "Retry" also works for a single image or file that your phone could not send.
+- Ctrl+N starts a new conversation, from any RCSTalk window. Escape closes the search, the reply or the file
+  waiting for confirmation, then goes back to the list. Your draft is kept.
+- Conversations in their own window show when the connection to the phone is lost.
+
+**Fixed**
+
+- The alert for a new message took the keyboard focus for a moment, which could swallow a key typed in
+  another program. It now appears without taking it.
 
 ### 0.1.31 (2026-12-24)
 

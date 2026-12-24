@@ -50,6 +50,11 @@ pub fn spawn(mut rx: UnboundedReceiver<Cmd>) {
                         post(move |s| s.image_loaded(&conv_id, &key, t));
                     }
                 }
+                Cmd::LocalImage { conv_id, key, scale, .. } => {
+                    if let Some(t) = crate::media::thumbnail(LAKE, scale) {
+                        post(move |s| s.image_loaded(&conv_id, &key, t));
+                    }
+                }
                 Cmd::LoadContacts => post(|s| s.add_contacts(contacts(), true)),
                 // Message qui ne part pas : pas de réponse.
                 Cmd::Send { ref tmp_id, .. } if tmp_id == "demo" => {}
@@ -122,7 +127,7 @@ pub fn start(shots: Option<PathBuf>, video: Option<PathBuf>) {
             shot(s.main.window(), d, "writing");
             s.cancel_reply("mom");
             s.main.set_chat_draft("".into());
-            s.send_as("demo".into(), conv("mom", "Mom", Timestamp::now(), "", true, false, &[("mom-p", "Mom")]), "I'll be there at noon".into(), None);
+            s.send_as("demo".into(), conv("mom", "Mom", Timestamp::now(), "", true, false, &[("mom-p", "Mom")]), Body::Text("I'll be there at noon".into()), None);
             s.send_failed("demo", crate::i18n::tr("Not sent: the phone could not send it. Check its connection."), true);
             if let Some(chat) = s.chats.get_mut("mom") {
                 chat.set_pending_view(&s.main, Some((None, "Itinerary.pdf · 1.2 MB".into())));
@@ -135,8 +140,24 @@ pub fn start(shots: Option<PathBuf>, video: Option<PathBuf>) {
                 chat.set_drop_hint(&s.main, true);
             }
         }),
+        // Photo en partance, puis pas partie, avec un fichier.
         Box::new(|s, d| {
             shot(s.main.window(), d, "drop");
+            s.outbox.clear();
+            s.main.set_view("list".into());
+            s.open_chat("daniel");
+            let daniel = conv("daniel", "Daniel Reyes", Timestamp::now(), "", true, false, &[("daniel-p", "Daniel Reyes")]);
+            s.send_as("demo-photo".into(), daniel.clone(), Body::file(Source::Path("Lake.jpg".into())), None);
+            s.send_as("demo-file".into(), daniel, Body::file(Source::Path("Itinerary.pdf".into())), None);
+        }),
+        Box::new(|s, d| {
+            shot(s.main.window(), d, "sending-files");
+            for id in ["demo-photo", "demo-file"] {
+                s.send_failed(id, crate::i18n::tr("Not sent: the phone could not send it. Check its connection."), true);
+            }
+        }),
+        Box::new(|s, d| {
+            shot(s.main.window(), d, "files-not-sent");
             s.outbox.clear();
         }),
         Box::new(|s, _| {
@@ -241,6 +262,12 @@ pub fn start(shots: Option<PathBuf>, video: Option<PathBuf>) {
             if let Some(Chat { view: View::Window(w), .. }) = s.chats.get("climbing") {
                 shot(w.window(), d, "window");
             }
+            s.set_link(crate::i18n::tr("The phone is not responding"));
+        }),
+        Box::new(|s, d| {
+            if let Some(Chat { view: View::Window(w), .. }) = s.chats.get("climbing") {
+                shot(w.window(), d, "window-status");
+            }
         }),
         Box::new(|s, _| s.quit()),
     ];
@@ -272,7 +299,7 @@ fn start_video(dir: PathBuf) {
                 let rgba = img.into_raw();
                 let preview = crate::media::preview(w, h, &rgba);
                 if let Some(chat) = s.chats.get_mut("emma") {
-                    chat.pending = Some(Pending::Image(w, h, rgba));
+                    chat.pending = Some(Pending::Image(Arc::new(Pasted { width: w, height: h, rgba })));
                     let label = crate::i18n::trf("Pasted image · {} × {}", &[&w, &h]);
                     chat.set_pending_view(&s.main, Some((Some(preview), label)));
                 }

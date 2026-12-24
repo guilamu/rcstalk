@@ -5,11 +5,12 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use chrono::{Local, TimeZone};
 use gmessages_proto::{
-    Contact, Conversation, ConversationType, Cursor, Folder, Media, MediaAvailability, Message, MessagePart,
+    Contact, Conversation, ConversationType, Cursor, Dimensions, Folder, Media, MediaAvailability, Message, MessagePart,
     MessageStatus, OutgoingMessage, PartContent, ReactionOp, Timestamp,
 };
 use slint::{ComponentHandle, Image, Model, ModelRc, PhysicalPosition, PhysicalSize, VecModel};
@@ -17,7 +18,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use tray_icon::menu::MenuEvent;
 use tray_icon::{MouseButton, MouseButtonState, TrayIconEvent};
 
-use crate::backend::{self, Busy, Cmd};
+use crate::backend::{self, Busy, Cmd, Pasted, Source};
 use crate::settings::{DND_FOREVER, Geometry, PinnedChat, Settings};
 use crate::tray::{self, Tray};
 use crate::{media, updates, win};
@@ -133,6 +134,36 @@ fn is_local(id: &str) -> bool {
 /// Le téléphone a pris le message, mais ne l'a pas renvoyé : au bout de ce délai, la bulle
 /// provisoire s'en va et la conversation est relue.
 const ECHO_MAX: Duration = Duration::from_secs(30);
+/// Pareil pour un fichier, que le téléphone télécharge avant de l'envoyer.
+const ECHO_MAX_FILE: Duration = Duration::from_secs(180);
+
+/// Contenu d'un message envoyé d'ici.
+enum Body {
+    Text(String),
+    /// Un fichier : d'où il vient, et ce qu'en montre sa bulle.
+    File(Source, Media),
+}
+
+impl Body {
+    fn file(source: Source) -> Body {
+        let shown = match &source {
+            Source::Path(p) => Media {
+                file_name: media::file_name(p),
+                mime: media::mime_for_path(p).into(),
+                size: std::fs::metadata(p).map_or(0, |m| m.len() as i64),
+                ..Media::default()
+            },
+            Source::Pasted(i) => Media {
+                file_name: media::PASTED_NAME.into(),
+                mime: "image/png".into(),
+                dimensions: Some(Dimensions { width: i.width as i64, height: i.height as i64 }),
+                ..Media::default()
+            },
+            Source::Phone(m) => (**m).clone(),
+        };
+        Body::File(source, shown)
+    }
+}
 
 /// Message envoyé d'ici, montré tout de suite (« Envoi… »). Sa bulle laisse la place au message
 /// du téléphone dès qu'il arrive ; en cas d'échec, elle reste, avec « Réessayer ».
@@ -140,7 +171,7 @@ struct Outgoing {
     /// Donné au téléphone, qui le rend avec le message enregistré.
     tmp_id: String,
     conv: Conversation,
-    text: String,
+    body: Body,
     reply_to: Option<String>,
     at: Timestamp,
     /// Le téléphone l'a pris.
@@ -157,6 +188,10 @@ impl Outgoing {
     }
     /// Bulle provisoire.
     fn message(&self) -> Message {
+        let content = match &self.body {
+            Body::Text(t) => PartContent::Text(t.clone()),
+            Body::File(_, m) => PartContent::Media(m.clone()),
+        };
         Message {
             id: self.row_id(),
             conversation_id: self.conv.id.clone(),
@@ -164,14 +199,14 @@ impl Outgoing {
             timestamp: self.at,
             status: if self.failed.is_some() { MessageStatus::FAILED } else { MessageStatus::SENDING },
             status_error: self.failed.clone().unwrap_or_default(),
-            parts: vec![MessagePart { part_id: None, content: PartContent::Text(self.text.clone()) }],
+            parts: vec![MessagePart { part_id: None, content }],
             tmp_id: Some(self.tmp_id.clone()),
             reply_to: self.reply_to.clone(),
             ..Message::default()
         }
     }
-    /// `m` est ce message, enregistré par le téléphone. Sans identifiant d'envoi : même texte,
-    /// même conversation, pas plus ancien (à l'écart des horloges près).
+    /// `m` est ce message, enregistré par le téléphone. Sans identifiant d'envoi : même texte (ou
+    /// même fichier), même conversation, pas plus ancien (à l'écart des horloges près).
     fn is(&self, m: &Message) -> bool {
         match &m.tmp_id {
             Some(t) => *t == self.tmp_id,
@@ -180,7 +215,12 @@ impl Outgoing {
                     && m.is_ours()
                     && m.conversation_id == self.conv.id
                     && m.timestamp.as_micros() > self.at.as_micros() - 2 * 60 * 1_000_000
-                    && clean_text(&m.text()) == clean_text(&self.text)
+                    && match &self.body {
+                        Body::Text(t) => clean_text(&m.text()) == clean_text(t),
+                        Body::File(_, f) => m.media().any(|(_, x)| {
+                            (f.size > 0 && x.size == f.size) || (!f.file_name.is_empty() && x.file_name == f.file_name)
+                        }),
+                    }
             }
         }
     }
@@ -188,8 +228,8 @@ impl Outgoing {
 
 /// À envoyer, en attente de confirmation sous la conversation.
 enum Pending {
-    /// Image collée : largeur, hauteur, pixels RGBA.
-    Image(usize, usize, Vec<u8>),
+    /// Image collée.
+    Image(Arc<Pasted>),
     /// Fichiers déposés sur la fenêtre.
     Files(Vec<PathBuf>),
 }
@@ -315,6 +355,24 @@ impl Chat {
             View::Main => {
                 main.set_chat_search_status(status.into());
                 main.set_chat_search_can_older(can_older);
+            }
+        }
+    }
+    fn searching(&self, main: &MainWindow) -> bool {
+        match &self.view {
+            View::Window(w) => w.get_searching(),
+            View::Main => main.get_chat_searching(),
+        }
+    }
+    fn hide_search(&self, main: &MainWindow) {
+        match &self.view {
+            View::Window(w) => {
+                w.set_searching(false);
+                w.set_search_text("".into());
+            }
+            View::Main => {
+                main.set_chat_searching(false);
+                main.set_chat_search_text("".into());
             }
         }
     }
@@ -589,6 +647,11 @@ pub struct State {
     /// Messages envoyés d'ici que le téléphone n'a pas encore renvoyés, ou pas partis. Ils
     /// survivent à la fermeture de leur conversation.
     outbox: Vec<Outgoing>,
+    /// Ce qui ne va pas dans la connexion (vide : rien), montré en bas de la liste et de chaque
+    /// fenêtre de conversation.
+    link: String,
+    /// Autre information en bas de la liste (chargement…), quand la connexion va bien.
+    footer: String,
     /// Conversation affichée dans la fenêtre principale.
     inline: Option<String>,
     /// Brouillons des conversations quittées par « Retour ».
@@ -642,6 +705,11 @@ thread_local! {
 
 fn with<R>(f: impl FnOnce(&mut State) -> R) -> Option<R> {
     STATE.with(|s| s.borrow_mut().as_mut().map(f))
+}
+
+/// Pareil, sans rien faire si l'état est déjà emprunté.
+fn try_with<R>(f: impl FnOnce(&mut State) -> R) -> Option<R> {
+    STATE.with(|s| s.try_borrow_mut().ok()?.as_mut().map(f))
 }
 
 /// Exécute `f` dans le fil de l'interface (appelé depuis le côté réseau).
@@ -727,7 +795,7 @@ pub fn init(main: &MainWindow, cmd: UnboundedSender<Cmd>, settings: Settings, up
     main.on_chat_react(|id, e| later_inline(move |s, c| s.react(c, id.as_str(), e.as_str())));
     main.on_chat_retry(|id| later_inline(move |s, c| s.retry(c, id.as_str())));
     main.on_chat_edit(|id| later_inline(move |s, c| s.edit_unsent(c, id.as_str())));
-    watch_drops(main.window(), None);
+    watch_window(main.window(), None);
     main.on_chat_send(|text| {
         let text = clean_text(&text);
         if text.is_empty() {
@@ -855,10 +923,7 @@ pub fn init(main: &MainWindow, cmd: UnboundedSender<Cmd>, settings: Settings, up
         with(|s| s.start_first_contact());
     });
     main.on_back_to_list(|| {
-        with(|s| {
-            s.main.set_view("list".into());
-            s.contact_model.set_vec(Vec::new());
-        });
+        with(|s| s.back_to_list());
     });
     main.on_open_settings(|| {
         with(|s| s.open_settings());
@@ -943,6 +1008,8 @@ pub fn init(main: &MainWindow, cmd: UnboundedSender<Cmd>, settings: Settings, up
             typing: HashMap::new(),
             chats: HashMap::new(),
             outbox: Vec::new(),
+            link: String::new(),
+            footer: String::new(),
             inline: None,
             drafts: HashMap::new(),
             contacts: None,
@@ -1187,14 +1254,19 @@ impl State {
             self.reset();
         }
         self.connected = state == "ready";
+        // Les fenêtres de conversation n'ont pas l'écran de connexion : une phrase leur suffit.
+        self.set_link(match state {
+            "signin" => crate::i18n::tr("Your Google sign-in has expired. Your phone is still paired."),
+            _ => text,
+        });
         if state == "ready" {
+            self.footer.clear();
             self.live.clear();
             // Demandes de lecture faites avant la coupure : peut-être perdues, on les refera.
             self.read_sent.clear();
         }
         // (Re)connexion avec une liste déjà affichée : on la garde, l'état passe en bas.
         if matches!(state, "connecting" | "error") && self.main.get_state() == "ready" && !self.convs.is_empty() {
-            self.main.set_status_text(text.into());
             return;
         }
         self.main.set_state(state.into());
@@ -1265,8 +1337,27 @@ impl State {
         }
     }
 
+    /// Information en bas de la liste (vide : aucune).
     pub fn set_footer(&mut self, text: &str) {
+        self.footer = text.into();
+        self.show_status();
+    }
+
+    /// État de la connexion (vide : tout va bien).
+    pub fn set_link(&mut self, text: &str) {
+        self.link = text.into();
+        for chat in self.chats.values() {
+            if let View::Window(w) = &chat.view {
+                w.set_status(text.into());
+            }
+        }
+        self.show_status();
+    }
+
+    /// Bas de la liste : un problème de connexion passe avant le reste.
+    fn show_status(&self) {
         if self.main.get_state() == "ready" {
+            let text = if self.link.is_empty() { &self.footer } else { &self.link };
             self.main.set_status_text(text.into());
         }
     }
@@ -1295,7 +1386,7 @@ impl State {
         self.convs = v;
         self.refresh_list();
         self.main.set_state("ready".into());
-        self.main.set_status_text(crate::i18n::tr("Connecting to the phone…").into());
+        self.set_link(crate::i18n::tr("Connecting to the phone…"));
         self.reopen_pinned();
     }
 
@@ -1522,6 +1613,7 @@ impl State {
         w.set_typing_label(typing_label(&conv).into());
         w.set_draft(self.drafts.remove(&conv.id).unwrap_or_default().into());
         w.set_settled(false);
+        w.set_status(self.link.as_str().into());
         // Une conversation épinglée revient à sa place, toujours au premier plan.
         let saved = self.settings.pinned_chats.get(&conv.id).copied();
         match saved.filter(|p| on_screen(&p.geometry)) {
@@ -1551,7 +1643,7 @@ impl State {
         w.on_retry(move |m| later_in(&id, move |s, c| s.retry(c, m.as_str())));
         let id = conv.id.clone();
         w.on_edit(move |m| later_in(&id, move |s, c| s.edit_unsent(c, m.as_str())));
-        watch_drops(w.window(), Some(conv.id.clone()));
+        watch_window(w.window(), Some(conv.id.clone()));
         let conv_id = conv.id.clone();
         w.on_send(move |text| {
             let text = clean_text(&text);
@@ -1744,6 +1836,60 @@ impl State {
         self.main.set_view("list".into());
     }
 
+    /// Échap : ferme ce qui est ouvert dans la conversation (recherche, envoi à confirmer,
+    /// réponse), sinon revient à la liste, brouillon gardé. `conv_id` : `None` pour la fenêtre
+    /// principale. Faux : rien à faire ici, la touche va à Slint.
+    fn escape(&mut self, conv_id: Option<&str>) -> bool {
+        let inline = conv_id.is_none();
+        if inline && self.main.get_state() != "ready" {
+            return false;
+        }
+        if inline && self.main.get_view() == "new" {
+            self.back_to_list();
+            return true;
+        }
+        let Some(id) = conv_id.map(String::from).or_else(|| self.shown_inline()) else { return false };
+        let Some(chat) = self.chats.get(&id) else { return false };
+        if chat.searching(&self.main) {
+            chat.hide_search(&self.main);
+            self.search_close(&id);
+        } else if chat.pending.is_some() {
+            self.cancel_pending(&id);
+        } else if chat.reply_id(&self.main).is_some() {
+            self.cancel_reply(&id);
+            return true;
+        } else if inline {
+            self.close_inline();
+            return true;
+        } else {
+            return false;
+        }
+        if let Some(chat) = self.chats.get(&id) {
+            chat.focus_input(&self.main);
+        }
+        true
+    }
+
+    /// Ctrl+N, de la fenêtre principale ou d'une conversation. Faux : pas encore associé.
+    fn new_asked(&mut self) -> bool {
+        if self.main.get_state() != "ready" {
+            return false;
+        }
+        // Déjà là : ce qui y est écrit reste.
+        if self.main.get_view() != "new" {
+            self.close_inline();
+            self.open_new();
+        }
+        self.show_main();
+        true
+    }
+
+    /// « Retour » de « Nouvelle conversation » et des Paramètres.
+    fn back_to_list(&mut self) {
+        self.main.set_view("list".into());
+        self.contact_model.set_vec(Vec::new());
+    }
+
     fn send_from_chat(&mut self, conv_id: &str, text: String) {
         let ready = self.connected;
         let Some(chat) = self.chats.get(conv_id) else { return };
@@ -1760,23 +1906,33 @@ impl State {
     }
 
     fn send_text(&mut self, conv: Conversation, text: String, reply_to: Option<String>) {
-        self.send_as(OutgoingMessage::fresh_tmp_id(), conv, text, reply_to);
+        self.send_as(OutgoingMessage::fresh_tmp_id(), conv, Body::Text(text), reply_to);
+    }
+
+    fn send_file(&mut self, conv: Conversation, source: Source, reply_to: Option<String>) {
+        self.send_as(OutgoingMessage::fresh_tmp_id(), conv, Body::file(source), reply_to);
     }
 
     /// Envoie, et montre tout de suite la bulle si la conversation est ouverte.
-    fn send_as(&mut self, tmp_id: String, conv: Conversation, text: String, reply_to: Option<String>) {
+    fn send_as(&mut self, tmp_id: String, conv: Conversation, body: Body, reply_to: Option<String>) {
         let id = conv.id.clone();
         // Sous le dernier message, même si l'horloge du PC retarde sur celle du téléphone.
         let last = self.chats.get(&id).and_then(|c| c.keys.last()).map_or(0, |k| k.0);
         let at = Timestamp::from_micros(Timestamp::now().as_micros().max(last + 1));
-        let _ = self.cmd.send(Cmd::Send {
-            tmp_id: tmp_id.clone(),
-            conv: conv.clone(),
-            text: text.clone(),
-            reply_to: reply_to.clone(),
-            busy: Busy::start(),
+        let (sent_id, reply, busy) = (tmp_id.clone(), reply_to.clone(), Busy::start());
+        let _ = self.cmd.send(match &body {
+            Body::Text(text) => {
+                Cmd::Send { tmp_id: sent_id, conv: conv.clone(), text: text.clone(), reply_to: reply, busy }
+            }
+            Body::File(source, _) => Cmd::SendFile {
+                tmp_id: sent_id,
+                conv: Box::new(conv.clone()),
+                source: source.clone(),
+                reply_to: reply,
+                busy,
+            },
         });
-        self.outbox.push(Outgoing { tmp_id, conv, text, reply_to, at, accepted: false, failed: None, refused: false });
+        self.outbox.push(Outgoing { tmp_id, conv, body, reply_to, at, accepted: false, failed: None, refused: false });
         self.show_outbox(&id);
         if let Some(chat) = self.chats.get(&id) {
             scroll_later(chat, &self.main);
@@ -1789,6 +1945,7 @@ impl State {
         let scale = chat.window(&self.main).scale_factor();
         for o in self.outbox.iter().filter(|o| o.conv.id == conv_id) {
             upsert_in_chat(chat, &o.message(), &self.cmd, scale);
+            request_local_image(chat, o, &self.cmd, scale);
         }
     }
 
@@ -1797,6 +1954,10 @@ impl State {
         let Some(i) = self.outbox.iter().position(|o| o.is(m)) else { return false };
         let o = self.outbox.remove(i);
         if let Some(chat) = self.chats.get_mut(&o.conv.id) {
+            // L'image reste à l'écran en attendant celle du téléphone.
+            if let Some(t) = chat.images.remove(&media_key(&o.row_id(), 0)) {
+                chat.images.entry(media_key(&m.id, 0)).or_insert(t);
+            }
             chat.remove_row(&o.row_id());
         }
         true
@@ -1806,8 +1967,9 @@ impl State {
     pub fn send_accepted(&mut self, tmp_id: &str) {
         let Some(o) = self.outbox.iter_mut().find(|o| o.tmp_id == tmp_id) else { return };
         o.accepted = true;
+        let wait = if matches!(o.body, Body::File(..)) { ECHO_MAX_FILE } else { ECHO_MAX };
         let tmp_id = tmp_id.to_string();
-        slint::Timer::single_shot(ECHO_MAX, move || {
+        slint::Timer::single_shot(wait, move || {
             with(|s| s.forget_echo(&tmp_id));
         });
     }
@@ -1839,7 +2001,7 @@ impl State {
             // Resté sans réponse, il est peut-être parti : même identifiant, comme le fait la
             // bibliothèque entre deux essais, pour que le téléphone ne l'envoie pas deux fois.
             let tmp_id = if o.refused { OutgoingMessage::fresh_tmp_id() } else { o.tmp_id };
-            self.send_as(tmp_id, conv, o.text, o.reply_to);
+            self.send_as(tmp_id, conv, o.body, o.reply_to);
             return;
         }
         // Échec annoncé par le téléphone après coup : un nouveau message, l'ancien reste.
@@ -1848,21 +2010,30 @@ impl State {
         row.can_retry = false;
         let text = row.text.to_string();
         let reply_to = (!row.quote_id.is_empty()).then(|| row.quote_id.to_string());
+        let file = chat.media_at(&media_key(row_id, 0)).cloned();
         chat.model.set_row_data(i, row);
         chat.retried.insert(row_id.to_string());
-        self.send_text(conv, text, reply_to);
+        match file {
+            // Repris au téléphone : le fichier d'origine n'est peut-être plus sur ce PC.
+            Some(m) => self.send_file(conv, Source::Phone(Box::new(m)), reply_to),
+            None => self.send_text(conv, text, reply_to),
+        }
     }
 
     /// « Modifier » sous un message pas parti : son texte revient dans le champ, devant ce qui
-    /// y est déjà.
+    /// y est déjà. « Retirer » sous un fichier : sa bulle s'en va.
     fn edit_unsent(&mut self, conv_id: &str, row_id: &str) {
         let Some(tmp_id) = row_id.strip_prefix(LOCAL) else { return };
         let Some(chat) = self.chats.get_mut(conv_id) else { return };
         let Some(i) = self.outbox.iter().position(|o| o.tmp_id == tmp_id && o.failed.is_some()) else { return };
         let o = self.outbox.remove(i);
         chat.remove_row(row_id);
+        let Body::Text(text) = o.body else {
+            chat.focus_input(&self.main);
+            return;
+        };
         let draft = chat.draft(&self.main);
-        let text = if draft.trim().is_empty() { o.text } else { format!("{}\n{draft}", o.text) };
+        let text = if draft.trim().is_empty() { text } else { format!("{text}\n{draft}") };
         chat.set_draft(&self.main, &text);
         match o.reply_to {
             Some(id) => self.start_reply(conv_id, &id),
@@ -2276,8 +2447,8 @@ impl State {
             if !too_old {
                 let at_end = upsert_in_chat(chat, &m, &self.cmd, scale);
                 if at_end && !shown && m.is_ours() && !replaced {
-                    // Message envoyé à l'instant, d'un autre appareil ou en pièce jointe (les
-                    // autres se montrent dès l'envoi) : on le voit partir.
+                    // Message envoyé à l'instant d'un autre appareil (ceux d'ici se montrent dès
+                    // l'envoi) : on le voit partir.
                     scroll_later(chat, &self.main);
                 } else {
                     if at_end && !shown {
@@ -2396,11 +2567,19 @@ impl State {
             return;
         }
         chat.set_error(&self.main, "");
-        let _ = self.cmd.send(Cmd::PickAndSend {
+        let _ = self.cmd.send(Cmd::PickFile {
             conv: Box::new(chat.conv.clone()),
             parent: chat.parent(&self.main),
             busy: Busy::start(),
         });
+    }
+
+    /// Fichier choisi : il part, sauf s'il est trop gros.
+    pub fn file_picked(&mut self, conv: Conversation, path: PathBuf) {
+        match media::cannot_send(&path) {
+            Some(e) => self.chat_error(&conv.id, &e),
+            None => self.send_file(conv, Source::Path(path), None),
+        }
     }
 
     /// Ctrl+V : une image seule dans le presse-papiers est envoyée ; du texte (même
@@ -2413,7 +2592,7 @@ impl State {
         let Some(chat) = self.chats.get_mut(conv_id) else { return false };
         // Rien ne part tout de suite : un Ctrl+V de trop enverrait une capture d'écran.
         let preview = media::preview(width, height, &rgba);
-        chat.pending = Some(Pending::Image(width, height, rgba));
+        chat.pending = Some(Pending::Image(Arc::new(Pasted { width, height, rgba })));
         chat.set_error(&self.main, "");
         let label = crate::i18n::trf("Pasted image · {} × {}", &[&width, &height]);
         chat.set_pending_view(&self.main, Some((Some(preview), label)));
@@ -2610,12 +2789,15 @@ impl State {
         let Some(pending) = chat.pending.take() else { return };
         chat.set_pending_view(&self.main, None);
         chat.set_error(&self.main, "");
-        let conv = Box::new(chat.conv.clone());
-        let busy = Busy::start();
-        let _ = self.cmd.send(match pending {
-            Pending::Image(width, height, rgba) => Cmd::SendImage { conv, width, height, rgba, busy },
-            Pending::Files(paths) => Cmd::SendFiles { conv, paths, busy },
-        });
+        let conv = chat.conv.clone();
+        match pending {
+            Pending::Image(i) => self.send_file(conv, Source::Pasted(i), None),
+            Pending::Files(paths) => {
+                for p in paths {
+                    self.send_file(conv.clone(), Source::Path(p), None);
+                }
+            }
+        }
     }
 
     /// « Annuler » : l'image collée ou les fichiers déposés sont oubliés.
@@ -2625,7 +2807,7 @@ impl State {
         chat.set_pending_view(&self.main, None);
     }
 
-    /// Texte discret sous la conversation (envoi d'un fichier en cours) ; vide : effacé.
+    /// Texte discret sous la conversation (téléchargement en cours) ; vide : effacé.
     pub fn chat_info(&mut self, conv_id: &str, text: &str) {
         if let Some(chat) = self.chats.get(conv_id) {
             chat.set_info(&self.main, text);
@@ -2885,7 +3067,7 @@ impl State {
             }
         }
         if self.alert.is_none() {
-            let Ok(a) = AlertWindow::new() else { return };
+            let Ok(a) = win::without_focus(AlertWindow::new) else { return };
             if let Some(dark) = self.theme_dark(false) {
                 a.invoke_set_dark(dark);
             }
@@ -2916,18 +3098,18 @@ impl State {
         self.alert_msg = None;
         self.arm_alert_timer(Duration::from_secs(self.settings.popup_seconds.clamp(3, 60) as u64));
 
-        let previous = win::foreground();
-        let was_visible = a.window().is_visible();
         show_window(&a);
         self.place_alert();
-        if !was_visible {
-            // Hors de la barre des tâches, et le focus revient où il était.
-            win::set_tool_window(a.window());
-            win::set_foreground(previous);
-        }
-        // La hauteur n'est connue qu'après la mise en page.
+        win::set_tool_window(a.window());
+        // La hauteur n'est connue qu'après la mise en page, et la première fois la fenêtre
+        // elle-même n'est créée qu'au tour suivant de la boucle d'événements.
         slint::Timer::single_shot(Duration::from_millis(60), || {
-            with(|s| s.place_alert());
+            with(|s| {
+                s.place_alert();
+                if let Some(a) = &s.alert {
+                    win::set_tool_window(a.window());
+                }
+            });
         });
     }
 
@@ -3132,7 +3314,7 @@ impl State {
     /// « Utiliser ici ».
     fn use_here(&mut self) {
         self.set_elsewhere(false);
-        self.set_footer(crate::i18n::tr("Connecting to the phone…"));
+        self.set_link(crate::i18n::tr("Connecting to the phone…"));
         let _ = self.cmd.send(Cmd::UseHere);
     }
 
@@ -3140,15 +3322,15 @@ impl State {
     fn woke(&mut self) {
         self.dnd_changed();
         if self.connected && !self.elsewhere {
-            self.set_footer(crate::i18n::tr("Connection lost, reconnecting…"));
+            self.set_link(crate::i18n::tr("Connection lost, reconnecting…"));
         }
     }
 
     /// Flux rétabli après une coupure : les lectures signalées pendant ce temps, peut-être
     /// perdues, sont refaites.
-    pub fn back_online(&mut self, footer: &str) {
+    pub fn back_online(&mut self, link: &str) {
         self.read_sent.clear();
-        self.set_footer(footer);
+        self.set_link(link);
         self.mark_read_looked_at();
     }
 
@@ -3156,6 +3338,7 @@ impl State {
     pub fn reloading(&mut self) {
         self.live.clear();
         self.read_sent.clear();
+        self.set_link("");
         self.set_footer(crate::i18n::tr("Loading conversations…"));
         self.reload_open_chats();
     }
@@ -3670,6 +3853,18 @@ fn request_image(chat: &mut Chat, key: &str, cmd: &UnboundedSender<Cmd>, scale: 
     let _ = cmd.send(Cmd::FetchImage { conv_id: chat.conv.id.clone(), key: key.to_string(), media, scale });
 }
 
+/// Demande la vignette d'une image en partance qui vient de ce PC, une fois.
+fn request_local_image(chat: &mut Chat, o: &Outgoing, cmd: &UnboundedSender<Cmd>, scale: f32) {
+    let Body::File(source, m) = &o.body else { return };
+    if matches!(source, Source::Phone(_)) || !m.mime_type().starts_with("image/") {
+        return;
+    }
+    let key = media_key(&o.row_id(), 0);
+    if chat.requested.insert(key.clone(), String::new()).is_none() {
+        let _ = cmd.send(Cmd::LocalImage { conv_id: o.conv.id.clone(), key, source: source.clone(), scale });
+    }
+}
+
 /// Image trop étroite pour porter l'heure (en points) : elle va dessous.
 const TIME_ON_IMAGE_MIN: f32 = 110.0;
 
@@ -3685,6 +3880,8 @@ fn decorate(chat: &mut Chat, item: &mut MsgItem) {
         let key = media_key(item.id.as_str(), n);
         let mime = m.mime_type();
         let pending = m.availability() == MediaAvailability::Pending;
+        // Un fichier qui part d'ici n'est pas « en réception ».
+        let coming = pending && !is_local(item.id.as_str());
         let mut row = MediaItem {
             can_open: !pending && media::can_open(mime),
             last: n + 1 == a.media.len(),
@@ -3706,10 +3903,10 @@ fn decorate(chat: &mut Chat, item: &mut MsgItem) {
             };
             row.img_w = w;
             row.img_h = h;
-            row.file = if pending { crate::i18n::tr("Receiving…") } else { crate::i18n::tr("Image") }.into();
+            row.file = if coming { crate::i18n::tr("Receiving…") } else { crate::i18n::tr("Image") }.into();
         } else {
             row.kind = "file".into();
-            row.file = media::file_label(m, pending).into();
+            row.file = media::file_label(m, coming).into();
         }
         if row.last {
             item.time_below = item.text.is_empty() && row.kind == "image" && row.img_w < TIME_ON_IMAGE_MIN;
@@ -3771,17 +3968,35 @@ fn later_in(conv_id: &str, f: impl FnOnce(&mut State, &str) + 'static) {
     });
 }
 
-/// Fichiers glissés de Windows sur une fenêtre de conversation (`None` : la principale, pour
-/// celle qu'elle affiche). Slint ne les transmet pas encore : ils viennent de winit, un
-/// événement par fichier.
-fn watch_drops(w: &slint::Window, conv_id: Option<String>) {
-    use slint::winit_030::winit::event::WindowEvent;
+/// Événements de Windows pris avant Slint, pour une fenêtre de conversation (`None` : la
+/// principale, pour celle qu'elle affiche) : fichiers glissés, que Slint ne transmet pas encore
+/// (un événement par fichier), et touches qui valent où que soit le curseur, même nulle part.
+fn watch_window(w: &slint::Window, conv_id: Option<String>) {
+    use slint::winit_030::winit::event::{ElementState, WindowEvent};
+    use slint::winit_030::winit::keyboard::{Key, ModifiersState, NamedKey};
     use slint::winit_030::{EventResult, WinitWindowAccessor};
+    let mut mods = ModifiersState::empty();
     w.on_winit_window_event(move |_, e| {
         let (over, file) = match e {
             WindowEvent::HoveredFile(_) => (true, None),
             WindowEvent::HoveredFileCancelled => (false, None),
             WindowEvent::DroppedFile(p) => (false, Some(p.clone())),
+            WindowEvent::ModifiersChanged(m) => {
+                mods = m.state();
+                return EventResult::Propagate;
+            }
+            WindowEvent::KeyboardInput { event, is_synthetic: false, .. }
+                if event.state == ElementState::Pressed && !event.repeat =>
+            {
+                let taken = match &event.logical_key {
+                    Key::Named(NamedKey::Escape) if mods.is_empty() => try_with(|s| s.escape(conv_id.as_deref())),
+                    Key::Character(c) if mods == ModifiersState::CONTROL && c.eq_ignore_ascii_case("n") => {
+                        try_with(|s| s.new_asked())
+                    }
+                    _ => None,
+                };
+                return if taken == Some(true) { EventResult::PreventDefault } else { EventResult::Propagate };
+            }
             _ => return EventResult::Propagate,
         };
         let conv_id = conv_id.clone();
@@ -4149,9 +4364,19 @@ fn msg_item(m: &Message, conv: &Conversation) -> MsgItem {
     let links = if notice { Vec::new() } else { media::web_links(&text) };
     let local = is_local(&m.id);
     let failure = failure(m);
+    // Un texte seul, ou une seule pièce jointe : encore ici, ou à reprendre au téléphone.
+    let mut files = m.media().map(|(_, x)| x);
+    let resend = match (files.next(), files.next()) {
+        (None, _) => !text.is_empty(),
+        (Some(x), None) => {
+            text.is_empty()
+                && (local
+                    || x.availability() == MediaAvailability::Full && m.status != MessageStatus::FAILED_TOO_LARGE)
+        }
+        _ => false,
+    };
     MsgItem {
-        // Renvoyer une pièce jointe n'est pas possible.
-        can_retry: !failure.is_empty() && !text.is_empty() && m.media().next().is_none(),
+        can_retry: !failure.is_empty() && resend,
         unsent: local,
         // Le reste (SMS) n'a ni réponse ni réaction : elles partiraient en message ordinaire.
         can_answer: conv.kind == ConversationType::Rcs
@@ -4611,7 +4836,7 @@ mod tests {
         let mut o = Outgoing {
             tmp_id: "t1".into(),
             conv: conv.clone(),
-            text: "Hi\nthere".into(),
+            body: Body::Text("Hi\nthere".into()),
             reply_to: Some("m1".into()),
             at: Timestamp::from_micros(1_000_000_000),
             accepted: false,
@@ -4647,6 +4872,60 @@ mod tests {
     }
 
     #[test]
+    fn fichier_en_partance() {
+        let _langue = crate::i18n::test_lock();
+        let conv = Conversation { id: "c".into(), kind: ConversationType::Rcs, ..Default::default() };
+        let mut o = Outgoing {
+            tmp_id: "t1".into(),
+            conv: conv.clone(),
+            body: Body::file(Source::Path(PathBuf::from("absent").join("Map.pdf"))),
+            reply_to: None,
+            at: Timestamp::from_micros(1_000_000_000),
+            accepted: false,
+            failed: None,
+            refused: false,
+        };
+        let row = msg_item(&o.message(), &conv);
+        assert!(row.unsent && row.text.is_empty() && !row.can_retry);
+        assert_eq!((row.meta.as_str(), row.note.as_str()), ("Sending…", ""));
+        // Sa bulle donne son nom, sans dire qu'il est en réception.
+        let mut chat = Chat::new(View::Main, conv.clone(), Rc::new(VecModel::default()));
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let row = prepare_item(&mut chat, &o.message(), &tx, 1.0);
+        let shown = row.media.row_data(0).unwrap();
+        assert_eq!((shown.file.as_str(), shown.kind.as_str(), shown.can_open), ("Map.pdf", "file", false));
+        request_local_image(&mut chat, &o, &tx, 1.0);
+        assert!(rx.try_recv().is_err());
+
+        o.failed = Some("No network".into());
+        let row = msg_item(&o.message(), &conv);
+        assert_eq!((row.meta.as_str(), row.failure.as_str(), row.can_retry), ("", "No network", true));
+
+        // Revenu du téléphone sans l'identifiant d'envoi : reconnu par son nom ou sa taille.
+        let back = |name: &str, size: i64| Message {
+            id: "9".into(),
+            conversation_id: "c".into(),
+            timestamp: Timestamp::from_micros(1_000_000_000),
+            status: MessageStatus::SENT,
+            parts: vec![MessagePart {
+                part_id: None,
+                content: PartContent::Media(Media { file_name: name.into(), size, ..Default::default() }),
+            }],
+            ..Default::default()
+        };
+        assert!(!o.is(&back("Map.pdf", 5)));
+        o.accepted = true;
+        assert!(o.is(&back("Map.pdf", 5)));
+        assert!(!o.is(&back("Other.pdf", 5)) && !o.is(&back("", 0)));
+
+        // Image : sa vignette est demandée une seule fois, à ce PC.
+        o.body = Body::file(Source::Pasted(Arc::new(Pasted { width: 2, height: 1, rgba: vec![0; 8] })));
+        request_local_image(&mut chat, &o, &tx, 1.0);
+        request_local_image(&mut chat, &o, &tx, 1.0);
+        assert!(matches!(rx.try_recv(), Ok(Cmd::LocalImage { .. })) && rx.try_recv().is_err());
+    }
+
+    #[test]
     fn message_pas_parti() {
         let _langue = crate::i18n::test_lock();
         let conv = Conversation { kind: ConversationType::Rcs, ..Default::default() };
@@ -4663,6 +4942,14 @@ mod tests {
         // Renvoyé d'ici comme un nouveau message : il ne revient pas dans le champ.
         let row = msg_item(&m(MessageStatus::FAILED, ""), &conv);
         assert!(row.can_retry && !row.unsent && !row.can_answer);
+        // Pièce jointe : renvoyée si le téléphone l'a encore, sauf trop grosse ou à plusieurs.
+        let file = |status: MessageStatus, id: &str, n: usize| {
+            let x = Media { media_id: id.into(), ..Default::default() };
+            let part = MessagePart { part_id: None, content: PartContent::Media(x) };
+            msg_item(&Message { parts: vec![part; n], ..m(status, "") }, &conv).can_retry
+        };
+        assert!(file(MessageStatus::FAILED, "x", 1) && !file(MessageStatus::FAILED, "", 1));
+        assert!(!file(MessageStatus::FAILED, "x", 2) && !file(MessageStatus::FAILED_TOO_LARGE, "x", 1));
         // Parti ou reçu : rien à dire, on peut y répondre (en RCS seulement).
         for status in [MessageStatus::SENT, MessageStatus::RECEIVED] {
             assert_eq!(failure(&m(status, "x")), "");

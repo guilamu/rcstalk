@@ -11,6 +11,9 @@ pub const SHOW_MAX_H: f32 = 320.0;
 /// Limite d'un fichier envoyé (le téléphone refuse au-delà, MMS compris il réduit les images).
 pub const SEND_MAX_BYTES: u64 = 100 << 20;
 
+/// Nom donné à une image collée.
+pub const PASTED_NAME: &str = "image.png";
+
 /// Vignette prête à afficher : pixels, et taille d'affichage en points.
 pub struct Thumbnail {
     pub pixels: SharedPixelBuffer<Rgba8Pixel>,
@@ -45,8 +48,7 @@ fn decode(bytes: &[u8]) -> Option<image::DynamicImage> {
 pub fn thumbnail(bytes: &[u8], scale: f32) -> Option<Thumbnail> {
     let img = decode(bytes)?;
     let (w, h) = display_size(img.width() as f32, img.height() as f32);
-    let scale = if scale.is_finite() && scale > 0.0 { scale.min(4.0) } else { 1.0 };
-    let (pw, ph) = (((w * scale).round() as u32).max(1), ((h * scale).round() as u32).max(1));
+    let (pw, ph) = pixels(w, h, scale);
     let img = if (pw, ph) == (img.width(), img.height()) {
         img
     } else {
@@ -59,6 +61,21 @@ pub fn thumbnail(bytes: &[u8], scale: f32) -> Option<Thumbnail> {
         width: w,
         height: h,
     })
+}
+
+/// Pareil, pour une image collée (pixels RGBA).
+pub fn thumbnail_rgba(w: usize, h: usize, rgba: &[u8], scale: f32) -> Option<Thumbnail> {
+    let img = image::ImageBuffer::<image::Rgba<u8>, &[u8]>::from_raw(w as u32, h as u32, rgba)?;
+    let (width, height) = display_size(w as f32, h as f32);
+    let (pw, ph) = pixels(width, height, scale);
+    let small = image::imageops::resize(&img, pw, ph, image::imageops::FilterType::Triangle);
+    Some(Thumbnail { pixels: SharedPixelBuffer::clone_from_slice(small.as_raw(), pw, ph), width, height })
+}
+
+/// Pixels réels d'une vignette de `w` × `h` points.
+fn pixels(w: f32, h: f32, scale: f32) -> (u32, u32) {
+    let scale = if scale.is_finite() && scale > 0.0 { scale.min(4.0) } else { 1.0 };
+    (((w * scale).round() as u32).max(1), ((h * scale).round() as u32).max(1))
 }
 
 /// Taille d'affichage (points) d'une image de `w` × `h` pixels.
@@ -369,8 +386,8 @@ pub fn free_temp_path(file_name: &str) -> PathBuf {
 }
 
 /// RGBA → PNG, pour envoyer une image collée.
-pub fn encode_png(w: usize, h: usize, rgba: Vec<u8>) -> Option<Vec<u8>> {
-    let buf = image::RgbaImage::from_raw(w as u32, h as u32, rgba)?;
+pub fn encode_png(w: usize, h: usize, rgba: &[u8]) -> Option<Vec<u8>> {
+    let buf = image::ImageBuffer::<image::Rgba<u8>, &[u8]>::from_raw(w as u32, h as u32, rgba)?;
     let mut out = std::io::Cursor::new(Vec::new());
     buf.write_to(&mut out, image::ImageFormat::Png).ok()?;
     Some(out.into_inner())

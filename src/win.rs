@@ -31,20 +31,31 @@ pub fn is_foreground(w: &slint::Window) -> bool {
     w.is_visible() && hwnd(w).is_some_and(|h| unsafe { GetForegroundWindow() } == h)
 }
 
-pub fn foreground() -> HWND {
-    unsafe { GetForegroundWindow() }
-}
-
-pub fn set_foreground(h: HWND) {
-    if !h.is_null() {
+pub fn bring_to_front(w: &slint::Window) {
+    if let Some(h) = hwnd(w) {
         unsafe { SetForegroundWindow(h) };
     }
 }
 
-pub fn bring_to_front(w: &slint::Window) {
-    if let Some(h) = hwnd(w) {
-        set_foreground(h);
-    }
+thread_local! {
+    static WITHOUT_FOCUS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Prépare Slint, avant la première fenêtre : celles créées dans [`without_focus`] s'affichent
+/// toujours sans prendre le focus (winit les montre par `SW_SHOWNOACTIVATE`). Un clic le leur
+/// donne, comme à une autre.
+pub fn init_windows() -> Result<(), slint::PlatformError> {
+    slint::BackendSelector::new()
+        .with_winit_window_attributes_hook(|a| if WITHOUT_FOCUS.get() { a.with_active(false) } else { a })
+        .select()
+}
+
+/// Crée une fenêtre qui ne prendra pas le focus en s'affichant.
+pub fn without_focus<T>(create: impl FnOnce() -> T) -> T {
+    WITHOUT_FOCUS.set(true);
+    let w = create();
+    WITHOUT_FOCUS.set(false);
+    w
 }
 
 /// Retire la fenêtre de la barre des tâches (ou l'y remet), en gardant une barre de titre
@@ -186,19 +197,38 @@ unsafe extern "system" fn on_top_proc(h: HWND, msg: u32, wp: usize, lp: isize, _
 }
 
 /// Fait d'une fenêtre sans cadre (l'alerte) une fenêtre d'outils : ni barre des tâches, ni
-/// Alt+Tab.
+/// Alt+Tab. Rien si elle n'est pas affichée : elle est cachée puis remontrée, sans le focus.
 pub fn set_tool_window(w: &slint::Window) {
-    let Some(h) = hwnd(w) else { return };
+    use windows_sys::Win32::UI::Shell::SetWindowSubclass;
+    let Some(h) = hwnd(w).filter(|_| w.is_visible()) else { return };
     unsafe {
-        let ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
-        let new = (ex & !(WS_EX_APPWINDOW as isize)) | WS_EX_TOOLWINDOW as isize;
-        if new == ex {
+        let ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
+        if tool_style(ex) == ex {
             return;
         }
+        SetWindowSubclass(h, Some(tool_window_proc), 3, 0);
         ShowWindow(h, SW_HIDE);
-        SetWindowLongPtrW(h, GWL_EXSTYLE, new);
+        SetWindowLongPtrW(h, GWL_EXSTYLE, tool_style(ex) as isize);
         ShowWindow(h, SW_SHOWNOACTIVATE);
     }
+}
+
+fn tool_style(ex: u32) -> u32 {
+    ex & !WS_EX_APPWINDOW | WS_EX_TOOLWINDOW
+}
+
+/// winit réécrit ses styles chaque fois que la fenêtre se montre ou se cache : ceux de la fenêtre
+/// d'outils sont gardés.
+unsafe extern "system" fn tool_window_proc(h: HWND, msg: u32, wp: usize, lp: isize, _: usize, _: usize) -> isize {
+    use windows_sys::Win32::UI::Shell::DefSubclassProc;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{STYLESTRUCT, WM_STYLECHANGING};
+    if msg == WM_STYLECHANGING && wp as i32 == GWL_EXSTYLE {
+        unsafe {
+            let s = lp as *mut STYLESTRUCT;
+            (*s).styleNew = tool_style((*s).styleNew);
+        }
+    }
+    unsafe { DefSubclassProc(h, msg, wp, lp) }
 }
 
 /// Fait clignoter le bouton de la fenêtre dans la barre des tâches jusqu'à ce qu'on y revienne.
