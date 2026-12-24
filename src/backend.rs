@@ -59,8 +59,9 @@ pub enum Cmd {
     NewConversation(String),
     /// Dissocier ce téléphone et oublier la session.
     Unpair,
-    /// Vignette d'une image reçue, à la taille d'affichage × `scale` (pixels réels).
-    FetchImage { conv_id: String, msg_id: String, media: Box<Media>, scale: f32 },
+    /// Vignette d'une image reçue, à la taille d'affichage × `scale` (pixels réels). `key` :
+    /// message et rang de la pièce jointe (voir `ui::media_key`).
+    FetchImage { conv_id: String, key: String, media: Box<Media>, scale: f32 },
     /// Ouvrir une adresse web dans le navigateur (déjà vérifiée par media::web_url).
     OpenUrl(String),
     /// Télécharger une pièce jointe et l'ouvrir (types sans danger seulement).
@@ -416,8 +417,8 @@ async fn wait_retry(rx: &mut UnboundedReceiver<Cmd>, delay: Option<std::time::Du
                 Some(Cmd::OpenUrl(url)) => {
                     tokio::task::spawn_blocking(move || win::open(&url));
                 }
-                Some(Cmd::FetchImage { conv_id, msg_id, .. }) => {
-                    ui::post(move |s| s.image_failed(&conv_id, &msg_id));
+                Some(Cmd::FetchImage { conv_id, key, .. }) => {
+                    ui::post(move |s| s.image_failed(&conv_id, &key));
                 }
                 Some(Cmd::OpenMedia { conv_id, .. } | Cmd::CopyImage { conv_id, .. } | Cmd::SaveMedia { conv_id, .. }) => {
                     ui::post(move |s| s.chat_error(&conv_id, crate::i18n::tr("Not connected to the phone.")));
@@ -646,10 +647,12 @@ async fn run(mut rx: UnboundedReceiver<Cmd>) {
             }
         }
         client.disconnect();
+        // Connexion durable, quelle que soit sa fin (réseau coupé, veille…) : les refus d'avant
+        // ne comptent plus. Sinon, trois refus étalés sur des jours dissociaient le téléphone.
+        if connected_at.elapsed() > std::time::Duration::from_secs(120) {
+            refusals = 0;
+        }
         if renew {
-            if connected_at.elapsed() > std::time::Duration::from_secs(120) {
-                refusals = 0;
-            }
             refusals += 1;
             if !renew_sign_in(&mut rx, &mut config, refusals).await {
                 return;
@@ -808,11 +811,11 @@ fn handle_cmd(client: &Client, send_tx: &SendQueue, cmd: Cmd) {
         Cmd::OpenUrl(url) => {
             tokio::task::spawn_blocking(move || win::open(&url));
         }
-        Cmd::FetchImage { conv_id, msg_id, media, scale } => {
+        Cmd::FetchImage { conv_id, key, media, scale } => {
             tokio::spawn(async move {
                 match fetch_thumbnail(&c, &media, scale).await {
-                    Some(t) => post_gen(session, move |s| s.image_loaded(&conv_id, &msg_id, t)),
-                    None => post_gen(session, move |s| s.image_failed(&conv_id, &msg_id)),
+                    Some(t) => post_gen(session, move |s| s.image_loaded(&conv_id, &key, t)),
+                    None => post_gen(session, move |s| s.image_failed(&conv_id, &key)),
                 }
             });
         }

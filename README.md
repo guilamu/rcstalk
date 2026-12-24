@@ -2,7 +2,7 @@
 
 **A native, lightweight portable Windows client for your phone's SMS and RCS, in small windows inspired by Google Talk.**
 
-**Current version: v0.1.26** · [Download for Windows](https://github.com/guilamu/rcstalk/releases/latest) (portable .exe)
+**Current version: v0.1.27** · [Download for Windows](https://github.com/guilamu/rcstalk/releases/latest) (portable .exe)
 
 ![RCSTalk: conversation list, a conversation, a separate group window, a new conversation and an alert](captures/rcstalk.png)
 
@@ -29,7 +29,8 @@ and RCS:
 
 ## Features
 
-- Conversation list with search, unread messages in bold, and "Typing…" indicators.
+- Conversation list with search (names, last messages, numbers; accents do not matter), unread
+  messages in bold, and "Typing…" indicators.
   The list updates live and shows the last known list instantly at startup.
 - Conversations in the main window or **one window per conversation** (Google Talk
   style), with a pin button to keep a window on top. Right-click a conversation in the list
@@ -42,6 +43,10 @@ and RCS:
   title bar menu).
 - Day separators and message times, sender names in groups, and selectable text.
   Older messages load on demand.
+- **Reactions** and **quoted replies** are shown (a click on the quote goes to the original message).
+  You cannot send them from RCSTalk yet.
+- Reading further up? New messages do not move the view: a "↓" button takes you back down, with a dot
+  when something new has arrived.
 - **Images** are shown as thumbnails. **Files** can be opened or saved. **Links** are
   clickable. You can **send files** with the paper clip or paste an image with Ctrl+V
   (a preview asks you to confirm before it is sent).
@@ -138,6 +143,30 @@ rcstalk --demo [--dark] [--no-taskbar] [--shots <folder>]
 ```
 
 ## Changelog
+
+### 0.1.27 (2026-12-24)
+
+**Added**
+
+- Reactions are shown under the message.
+- Replies show the message they quote. Click the quote to go to that message, if it is loaded.
+- All the attachments of a message are shown. Until now only the first one was, without a word about
+  the others.
+- "↓" button to go back to the latest messages, with a dot when new ones have arrived.
+
+**Changed**
+
+- The conversation no longer jumps to the bottom when a message arrives, or when the connection comes
+  back, while you are reading further up.
+- Search in the list ignores accents and finds phone numbers, however they are written (06 12… finds
+  +33 6 12…). The same goes for numbers in "New conversation".
+
+**Fixed**
+
+- RCSTalk could unpair your phone after Google had refused its sign-in three times, even days apart
+  and with working connections in between.
+- An old message that changes on the phone (a reaction, for example) no longer triggers a new alert,
+  nor appears alone at the top of the conversation.
 
 ### 0.1.26 (2026-12-24)
 
@@ -426,7 +455,7 @@ Releases are not signed yet. The plan is to apply for free code signing provided
 
 ## Status and disclaimer
 
-RCSTalk is an early, personal project (v0.1.26). It relies on an unofficial,
+RCSTalk is an early, personal project (v0.1.27). It relies on an unofficial,
 reverse-engineered protocol that Google may change at any time. It is **not affiliated
 with or endorsed by Google**. Google Talk, Google Messages and Android are trademarks
 of Google LLC. Use at your own risk.

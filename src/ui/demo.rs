@@ -9,7 +9,7 @@
 use std::path::{Path, PathBuf};
 
 use chrono::{Days, NaiveTime};
-use gmessages_proto::{Dimensions, MediaFormat, MessagePart, MessageStatus, Participant, PartContent, Preview};
+use gmessages_proto::{Dimensions, MediaFormat, MessagePart, MessageStatus, Participant, PartContent, Preview, ReactionGroup};
 use slint::LogicalSize;
 use tokio::sync::mpsc::UnboundedReceiver;
 
@@ -42,10 +42,10 @@ pub fn spawn(mut rx: UnboundedReceiver<Cmd>) {
                     let msgs = messages(&id);
                     post(move |s| s.messages_loaded(&id, msgs, None));
                 }
-                Cmd::FetchImage { conv_id, msg_id, media, scale } => {
+                Cmd::FetchImage { conv_id, key, media, scale } => {
                     let bytes = if media.media_id == "gym" { GYM } else { LAKE };
                     if let Some(t) = crate::media::thumbnail(bytes, scale) {
-                        post(move |s| s.image_loaded(&conv_id, &msg_id, t));
+                        post(move |s| s.image_loaded(&conv_id, &key, t));
                     }
                 }
                 Cmd::LoadContacts => post(|s| s.add_contacts(contacts(), true)),
@@ -93,6 +93,22 @@ pub fn start(shots: Option<PathBuf>, video: Option<PathBuf>) {
         }),
         Box::new(|s, _| s.open_chat("emma")),
         Box::new(|s, d| shot(s.main.window(), d, "conversation")),
+        // Réactions, réponse qui cite un message, trois pièces jointes dans un même message.
+        Box::new(|s, _| {
+            s.main.set_view("list".into());
+            s.open_chat("mom");
+        }),
+        // Remonté au message cité pendant qu'un autre arrive : la vue ne bouge pas.
+        Box::new(|s, d| {
+            shot(s.main.window(), d, "replies");
+            s.show_message("mom", "m1");
+        }),
+        Box::new(|s, _| {
+            let m = msg("mom", "mom-new", "mom-p", 0, 0, Some("Dad says hi!"), None);
+            let m = Message { timestamp: Timestamp::now(), ..m };
+            s.message_upserted(m, false);
+        }),
+        Box::new(|s, d| shot(s.main.window(), d, "reading-earlier")),
         Box::new(|s, _| {
             s.main.set_view("list".into());
             s.open_chat("dental");
@@ -408,6 +424,32 @@ fn messages(conv: &str) -> Vec<Message> {
             msg(conv, "l3", ME, 3, hm(13, 12), Some("Thanks, saved"), None),
             msg(conv, "l4", "lucas-p", 3, hm(13, 30), Some("The slides look great, just sent my notes"), None),
         ],
+        // Photos et fichier dans un même message, réactions, réponse qui cite un message.
+        "mom" => {
+            let p = "mom-p";
+            let react = |m: Message, emoji: &str, who: &str| Message {
+                reactions: vec![ReactionGroup { emoji: emoji.into(), participant_ids: vec![who.into()], ..ReactionGroup::default() }],
+                ..m
+            };
+            let mut photos = msg(conv, "m1", p, 2, hm(18, 30), Some("Look what I found in the attic"), Some(image("lake", 1200, 900)));
+            photos.parts.insert(1, MessagePart { part_id: None, content: PartContent::Media(image("gym", 1200, 900)) });
+            let recipe = Media {
+                format: MediaFormat::APPLICATION_OTHER,
+                media_id: "recipe".into(),
+                file_name: "Recipe.pdf".into(),
+                mime: "application/pdf".into(),
+                size: 412_000,
+                ..Media::default()
+            };
+            photos.parts.insert(2, MessagePart { part_id: None, content: PartContent::Media(recipe) });
+            let reply = msg(conv, "m2", ME, 2, hm(18, 41), Some("The lake! I remember that day"), None);
+            vec![
+                photos,
+                react(Message { reply_to: Some("m1".into()), ..reply }, "❤️", p),
+                react(msg(conv, "m3", p, 2, hm(19, 2), Some("Are you coming for lunch on Sunday?"), None), "👍", ME),
+                msg(conv, "m4", ME, 2, hm(19, 5), Some("Sounds good, see you Sunday"), None),
+            ]
+        }
         "olivia" => vec![
             msg(conv, "o1", ME, 1, hm(20, 50), Some("You should read Project Hail Mary next"), None),
             msg(conv, "o2", "olivia-p", 1, hm(21, 14), Some("Thanks for the book tip, I'm loving it so far"), None),

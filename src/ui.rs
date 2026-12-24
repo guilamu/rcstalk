@@ -17,7 +17,7 @@ use crate::backend::{self, Busy, Cmd};
 use crate::settings::{Geometry, PinnedChat, Settings};
 use crate::tray::{self, Tray};
 use crate::{media, updates, win};
-use crate::{AlertWindow, ChatWindow, ContactItem, ConvItem, MainWindow, MsgItem, Prefs, SettingsWindow};
+use crate::{AlertWindow, ChatWindow, ContactItem, ConvItem, MainWindow, MediaItem, MsgItem, Prefs, SettingsWindow};
 
 pub mod demo;
 
@@ -29,6 +29,13 @@ const TRAY_RECENT: usize = 6;
 const MSG_CACHE_MAX: usize = 40;
 /// Messages gardés en mémoire par conversation, au plus (les plus récents).
 const MSG_CACHE_PER_CONV: usize = 100;
+
+/// Au-delà de cet âge, un message reçu déjà connu ne refait pas d'alerte : le téléphone le
+/// renvoie en entier quand il change (une réaction, par exemple).
+const KNOWN_QUIET_MICROS: i64 = 2 * 60 * 1_000_000;
+
+/// Durée pendant laquelle le message cité, montré d'un clic, reste entouré.
+const SHOW_QUOTED: Duration = Duration::from_millis(1500);
 
 /// Pages de messages plus anciens chargées au plus par « Chercher plus loin » (50 chacune).
 const SEARCH_PAGES_MAX: u8 = 20;
@@ -94,6 +101,23 @@ impl Thumb {
     }
 }
 
+/// Pièces jointes d'un message : ce qu'en dit le téléphone, et leurs lignes à l'écran, qui
+/// changent sur place (une image qui arrive ne refait pas les autres).
+struct Attached {
+    media: Vec<Media>,
+    rows: Rc<VecModel<MediaItem>>,
+}
+
+/// Repère d'une pièce jointe pour l'interface et le côté réseau : message et rang.
+fn media_key(msg_id: &str, n: usize) -> String {
+    format!("{msg_id}#{n}")
+}
+
+fn split_media_key(key: &str) -> Option<(&str, usize)> {
+    let (id, n) = key.rsplit_once('#')?;
+    Some((id, n.parse().ok()?))
+}
+
 /// Où s'affiche une conversation ouverte.
 enum View {
     /// Dans sa propre fenêtre.
@@ -119,14 +143,14 @@ struct Chat {
     from_cache: bool,
     /// Libération d'une fenêtre de conversation fermée depuis un moment.
     release_timer: slint::Timer,
-    /// Première pièce jointe de chaque message.
-    media: HashMap<String, Media>,
-    /// Vignettes chargées, par message, avec leur taille d'affichage en points.
+    /// Pièces jointes de chaque message.
+    media: HashMap<String, Attached>,
+    /// Vignettes chargées, par pièce jointe ([`media_key`]), avec leur taille en points.
     images: HashMap<String, Thumb>,
     /// Largeur maximale d'une image dans la vue (points), donnée par l'interface.
     img_max: f32,
-    /// Vignette demandée, par message : clé (média, aperçu) de la demande. Une clé qui
-    /// change (MMS enfin reçu par le téléphone) fait redemander.
+    /// Vignette demandée, par pièce jointe : empreinte (média, aperçu) de la demande. Si elle
+    /// change (MMS enfin reçu par le téléphone), la vignette est redemandée.
     requested: HashMap<String, String>,
     /// Image collée en attente de confirmation : (largeur, hauteur, pixels RGBA).
     pending: Option<(usize, usize, Vec<u8>)>,
@@ -151,6 +175,24 @@ impl Chat {
             requested: HashMap::new(),
             pending: None,
             search: None,
+        }
+    }
+    /// Pièce jointe désignée par son repère.
+    fn media_at(&self, key: &str) -> Option<&Media> {
+        let (id, n) = split_media_key(key)?;
+        self.media.get(id)?.media.get(n)
+    }
+    /// Oublie les pièces jointes d'un message à partir du rang `from` (0 : toutes).
+    fn forget_media(&mut self, id: &str, from: usize) {
+        let Some(a) = self.media.get_mut(id) else { return };
+        for n in from..a.media.len() {
+            let key = media_key(id, n);
+            self.images.remove(&key);
+            self.requested.remove(&key);
+        }
+        a.media.truncate(from);
+        if from == 0 {
+            self.media.remove(id);
         }
     }
     fn set_search_status(&self, main: &MainWindow, status: &str, can_older: bool) {
@@ -251,6 +293,14 @@ impl Chat {
         match &self.view {
             View::Window(w) => w.set_info(v.into()),
             View::Main => main.set_chat_info(v.into()),
+        }
+    }
+    /// Nouveau message arrivé pendant la lecture des précédents : point sur le bouton « ↓ »
+    /// (l'interface l'efface dès que la vue est en bas).
+    fn set_unseen(&self, main: &MainWindow) {
+        match &self.view {
+            View::Window(w) => w.set_unseen(true),
+            View::Main => main.set_chat_unseen(true),
         }
     }
     /// Fenêtre parente des boîtes Ouvrir / Enregistrer sous (0 : aucune).
@@ -484,7 +534,7 @@ pub fn init(main: &MainWindow, cmd: UnboundedSender<Cmd>, settings: Settings, up
     });
     main.on_filter_changed(|t| {
         with(|s| {
-            s.filter = t.to_lowercase();
+            s.filter = fold(t.trim());
             s.refresh_list();
         });
     });
@@ -533,6 +583,13 @@ pub fn init(main: &MainWindow, cmd: UnboundedSender<Cmd>, settings: Settings, up
         with(|s| {
             if let Some(c) = s.inline.clone() {
                 s.open_media(&c, id.as_str(), false);
+            }
+        });
+    });
+    main.on_chat_show_message(|id| {
+        with(|s| {
+            if let Some(c) = s.inline.clone() {
+                s.show_message(&c, id.as_str());
             }
         });
     });
@@ -1071,13 +1128,7 @@ impl State {
             .iter()
             // Transfert : seulement les conversations où l'on peut écrire.
             .filter(|c| self.forward.is_none() || !c.read_only)
-            .filter(|c| {
-                self.filter.is_empty()
-                    || c.name.to_lowercase().contains(&self.filter)
-                    || c.preview
-                        .as_ref()
-                        .is_some_and(|p| p.text.to_lowercase().contains(&self.filter))
-            })
+            .filter(|c| conv_matches(c, &self.filter))
             .map(|c| ConvItem {
                 id: c.id.as_str().into(),
                 name: c.name.as_str().into(),
@@ -1307,6 +1358,10 @@ impl State {
         let conv_id = conv.id.clone();
         w.on_open_media(move |id| {
             with(|s| s.open_media(&conv_id, id.as_str(), false));
+        });
+        let conv_id = conv.id.clone();
+        w.on_show_message(move |id| {
+            with(|s| s.show_message(&conv_id, id.as_str()));
         });
         let conv_id = conv.id.clone();
         w.on_save_media(move |id| {
@@ -1555,7 +1610,7 @@ impl State {
             return;
         };
         chat.set_error(&self.main, error);
-        scroll_later(chat, &self.main);
+        follow_later(chat, &self.main);
     }
 
     /// Page chargée à l'avance : gardée en mémoire, ou affichée si la conversation s'est
@@ -1601,9 +1656,7 @@ impl State {
                     chat.model.remove(i);
                     label_rows(chat, i.saturating_sub(1)..i + 1);
                 }
-                chat.media.remove(id);
-                chat.images.remove(id);
-                chat.requested.remove(id);
+                chat.forget_media(id, 0);
             }
             let mut at_end = false;
             for m in &changed {
@@ -1614,20 +1667,28 @@ impl State {
             chat.older = older;
             chat.show_older(&self.main);
             if at_end {
-                scroll_later(chat, &self.main);
+                chat.set_unseen(&self.main);
+                follow_later(chat, &self.main);
             }
             self.mark_read_looked_at();
             return;
         }
         let Some(chat) = self.chats.get_mut(conv_id) else { return };
         let scale = chat.window(&self.main).scale_factor();
+        let last = chat.keys.last().map(|k| k.0);
         upsert_batch(chat, &msgs, &self.cmd, scale);
         if !chat.loaded {
             chat.loaded = true;
             chat.older = older;
             chat.show_older(&self.main);
+            scroll_later(chat, &self.main);
+        } else {
+            // Rechargée après une reconnexion : la lecture en cours n'est pas dérangée.
+            if chat.keys.last().map(|k| k.0) > last {
+                chat.set_unseen(&self.main);
+            }
+            follow_later(chat, &self.main);
         }
-        scroll_later(chat, &self.main);
         self.mark_read_looked_at();
     }
 
@@ -1780,10 +1841,19 @@ impl State {
     }
 
     pub fn message_upserted(&mut self, m: Message, old: bool) {
-        let fresh = m.is_incoming() && !old;
+        let ts = m.timestamp.as_micros();
+        let shown = self.chats.get(&m.conversation_id).is_some_and(|c| c.keys.iter().any(|(_, id)| *id == m.id));
+        let known = shown || self.msg_cache.get(&m.conversation_id).is_some_and(|p| p.msgs.iter().any(|x| x.id == m.id));
+        let changed = known && Timestamp::now().as_micros() - ts > KNOWN_QUIET_MICROS;
+        let fresh = m.is_incoming() && !old && !changed;
         if let Some(page) = self.msg_cache.get_mut(&m.conversation_id) {
+            // Plus ancien que la page gardée (réaction à un vieux message) : il laisserait un
+            // trou entre lui et elle.
+            let oldest = page.msgs.iter().map(|x| x.timestamp.as_micros()).min();
+            let too_old = page.older.is_some() && oldest.is_some_and(|t| ts < t);
             match page.msgs.iter_mut().find(|x| x.id == m.id) {
                 Some(x) => *x = m.clone(),
+                None if too_old => {}
                 None => page.msgs.push(m.clone()),
             }
             // Bornée : les plus anciens sortent, le curseur repart du plus ancien gardé.
@@ -1805,8 +1875,19 @@ impl State {
         let mut looked_at = false;
         if let Some(chat) = self.chats.get_mut(&m.conversation_id) {
             let scale = chat.window(&self.main).scale_factor();
-            if upsert_in_chat(chat, &m, &self.cmd, scale) {
-                scroll_later(chat, &self.main);
+            // Plus ancien que les messages chargés : « Charger plus » l'amènera à sa place.
+            let too_old = !shown && chat.older.is_some() && chat.keys.first().is_some_and(|(t, _)| ts < *t);
+            if !too_old {
+                let at_end = upsert_in_chat(chat, &m, &self.cmd, scale);
+                if at_end && !shown && m.is_ours() {
+                    // Message qu'on vient d'envoyer : on le voit partir.
+                    scroll_later(chat, &self.main);
+                } else {
+                    if at_end && !shown {
+                        chat.set_unseen(&self.main);
+                    }
+                    follow_later(chat, &self.main);
+                }
             }
             looked_at = chat.looked_at(&self.main);
         }
@@ -1868,10 +1949,10 @@ impl State {
     // ------------------------------------------------------------ pièces jointes
 
     /// « Ouvrir » (ou un clic sur l'image) et « Enregistrer ».
-    fn open_media(&mut self, conv_id: &str, msg_id: &str, save: bool) {
+    fn open_media(&mut self, conv_id: &str, key: &str, save: bool) {
         let connected = self.connected;
         let Some(chat) = self.chats.get(conv_id) else { return };
-        let Some(m) = chat.media.get(msg_id).cloned() else { return };
+        let Some(m) = chat.media_at(key).cloned() else { return };
         if !connected {
             chat.set_error(&self.main, crate::i18n::tr("Not connected to the phone."));
             return;
@@ -1887,10 +1968,10 @@ impl State {
     }
 
     /// Clic droit « Copier l'image » : l'image entière, téléchargée du téléphone.
-    fn copy_image(&mut self, conv_id: &str, msg_id: &str) {
+    fn copy_image(&mut self, conv_id: &str, key: &str) {
         let connected = self.connected;
         let Some(chat) = self.chats.get(conv_id) else { return };
-        let Some(m) = chat.media.get(msg_id).cloned() else { return };
+        let Some(m) = chat.media_at(key).cloned() else { return };
         if !connected {
             chat.set_error(&self.main, crate::i18n::tr("Not connected to the phone."));
             return;
@@ -2054,6 +2135,25 @@ impl State {
         chat.show_search_status(&self.main);
     }
 
+    /// Clic sur la citation d'une réponse : la vue remonte au message cité, entouré un moment.
+    fn show_message(&mut self, conv_id: &str, msg_id: &str) {
+        let Some(chat) = self.chats.get_mut(conv_id) else { return };
+        let Some(i) = chat.keys.iter().position(|(_, id)| id == msg_id) else { return };
+        let Some(mut row) = chat.model.row_data(i) else { return };
+        // (L'interface fait défiler quand `current` passe à vrai.)
+        row.current = true;
+        chat.model.set_row_data(i, row);
+        let conv_id = conv_id.to_string();
+        slint::Timer::single_shot(SHOW_QUOTED, move || {
+            with(|s| {
+                if let Some(chat) = s.chats.get_mut(&conv_id) {
+                    // Il ne reste que le résultat d'une recherche ouverte.
+                    chat.apply_search();
+                }
+            });
+        });
+    }
+
     /// Recherche fermée : plus rien de marqué.
     fn search_close(&mut self, conv_id: &str) {
         let Some(chat) = self.chats.get_mut(conv_id) else { return };
@@ -2119,21 +2219,22 @@ impl State {
     }
 
     /// Vignette décodée par le côté réseau.
-    pub fn image_loaded(&mut self, conv_id: &str, msg_id: &str, t: media::Thumbnail) {
+    pub fn image_loaded(&mut self, conv_id: &str, key: &str, t: media::Thumbnail) {
         let Some(chat) = self.chats.get_mut(conv_id) else { return };
-        chat.images.insert(msg_id.to_string(), Thumb { src: t.pixels, w: t.width, h: t.height, shown: None });
+        let Some((msg_id, n)) = split_media_key(key) else { return };
         // Le petit aperçu en clair ne sert plus.
-        if let Some(m) = chat.media.get_mut(msg_id) {
-            m.inline_preview = Vec::new();
+        match chat.media.get_mut(msg_id).and_then(|a| a.media.get_mut(n)) {
+            Some(m) => m.inline_preview = Vec::new(),
+            // Pièce jointe disparue entre-temps (message supprimé).
+            None => return,
         }
+        chat.images.insert(key.to_string(), Thumb { src: t.pixels, w: t.width, h: t.height, shown: None });
         let Some(i) = chat.keys.iter().position(|(_, id)| id == msg_id) else { return };
         let Some(mut item) = chat.model.row_data(i) else { return };
         decorate(chat, &mut item);
         chat.model.set_row_data(i, item);
-        // La bulle a grandi : on reste en bas si c'est l'un des derniers messages.
-        if i + 3 >= chat.keys.len() {
-            scroll_later(chat, &self.main);
-        }
+        // La bulle a pu grandir : on reste en bas si on y était.
+        follow_later(chat, &self.main);
     }
 
     /// La vue a changé de largeur : les images plus larges qu'elle sont refaites à sa taille.
@@ -2145,21 +2246,23 @@ impl State {
         chat.img_max = max;
         for i in 0..chat.model.row_count() {
             let Some(mut item) = chat.model.row_data(i) else { continue };
-            if item.kind != "image" || !item.has_image {
+            if !chat.media.contains_key(item.id.as_str()) {
                 continue;
             }
-            let old = item.img_w;
+            // Les lignes des pièces jointes changent sur place ; celle du message, seulement si
+            // l'heure change d'endroit.
+            let below = item.time_below;
             decorate(chat, &mut item);
-            if (item.img_w - old).abs() >= 0.5 {
+            if item.time_below != below {
                 chat.model.set_row_data(i, item);
             }
         }
     }
 
     /// Vignette impossible à obtenir maintenant : redemandée à la prochaine mise à jour.
-    pub fn image_failed(&mut self, conv_id: &str, msg_id: &str) {
+    pub fn image_failed(&mut self, conv_id: &str, key: &str) {
         if let Some(chat) = self.chats.get_mut(conv_id) {
-            chat.requested.remove(msg_id);
+            chat.requested.remove(key);
         }
     }
 
@@ -2229,7 +2332,8 @@ impl State {
             let matches = ql.is_empty()
                 || fold(&c.name).contains(&ql)
                 || (digits.len() >= 2
-                    && c.number.chars().filter(char::is_ascii_digit).collect::<String>().contains(&digits));
+                    && c.number.chars().filter(char::is_ascii_digit).collect::<String>().contains(&digits))
+                || number_matches(&c.number, q);
             if !matches {
                 continue;
             }
@@ -2846,7 +2950,11 @@ fn read_prefs(p: &Prefs, st: &mut Settings) {
 
 /// Ajoute ou met à jour un message ; vrai s'il a été ajouté en bas.
 fn upsert_in_chat(chat: &mut Chat, m: &Message, cmd: &UnboundedSender<Cmd>, scale: f32) -> bool {
-    let item = prepare_item(chat, m, cmd, scale);
+    let mut item = prepare_item(chat, m, cmd, scale);
+    if !item.quote_id.is_empty() {
+        let original = chat.model.iter().find(|r| r.id == item.quote_id);
+        fill_quote(&mut item, original.as_ref(), &chat.conv);
+    }
     let ts = m.timestamp.as_micros();
     if let Some(i) = chat.keys.iter().position(|(_, id)| *id == m.id) {
         if chat.keys[i].0 == ts {
@@ -2866,15 +2974,20 @@ fn upsert_in_chat(chat: &mut Chat, m: &Message, cmd: &UnboundedSender<Cmd>, scal
     pos + 1 == chat.keys.len()
 }
 
-/// Ligne d'un message, pièce jointe mémorisée et vignette demandée.
+/// Ligne d'un message, pièces jointes mémorisées et vignettes demandées.
 fn prepare_item(chat: &mut Chat, m: &Message, cmd: &UnboundedSender<Cmd>, scale: f32) -> MsgItem {
-    match m.media().next() {
-        Some((_, media)) => {
-            chat.media.insert(m.id.clone(), media.clone());
-            request_image(chat, &m.id, cmd, scale);
+    let media: Vec<Media> = m.media().map(|(_, x)| x.clone()).collect();
+    let n = media.len();
+    chat.forget_media(&m.id, n);
+    if n > 0 {
+        match chat.media.get_mut(&m.id) {
+            Some(a) => a.media = media,
+            None => {
+                chat.media.insert(m.id.clone(), Attached { media, rows: Rc::new(VecModel::default()) });
+            }
         }
-        None => {
-            chat.media.remove(&m.id);
+        for i in 0..n {
+            request_image(chat, &media_key(&m.id, i), cmd, scale);
         }
     }
     let mut item = msg_item(m, &chat.conv);
@@ -2917,6 +3030,14 @@ fn upsert_batch(chat: &mut Chat, msgs: &[Message], cmd: &UnboundedSender<Cmd>, s
     rows.sort_by_key(|r| r.0);
     chat.keys = rows.iter().map(|r| (r.0, r.1.clone())).collect();
     let mut items: Vec<MsgItem> = rows.into_iter().map(|r| r.2).collect();
+    // Réponses : le message cité vient peut-être d'arriver (« Charger plus »).
+    for i in 0..items.len() {
+        if items[i].quote_id.is_empty() {
+            continue;
+        }
+        let original = items.iter().find(|o| o.id == items[i].quote_id).cloned();
+        fill_quote(&mut items[i], original.as_ref(), &chat.conv);
+    }
     let today = Local::now().date_naive();
     for i in 0..items.len() {
         let prev = i.checked_sub(1).map(|p| chat.keys[p].0);
@@ -2928,56 +3049,75 @@ fn upsert_batch(chat: &mut Chat, msgs: &[Message], cmd: &UnboundedSender<Cmd>, s
 }
 
 /// Demande la vignette d'une image reçue, une fois par état du média.
-fn request_image(chat: &mut Chat, msg_id: &str, cmd: &UnboundedSender<Cmd>, scale: f32) {
-    let Some(m) = chat.media.get(msg_id) else { return };
+fn request_image(chat: &mut Chat, key: &str, cmd: &UnboundedSender<Cmd>, scale: f32) {
+    let Some(m) = chat.media_at(key) else { return };
     if !m.mime_type().starts_with("image/") || m.availability() == MediaAvailability::Pending {
         return;
     }
-    let key = format!("{}|{}|{}", m.media_id, m.preview_id, m.inline_preview.len());
-    if chat.requested.get(msg_id) == Some(&key) {
+    let print = format!("{}|{}|{}", m.media_id, m.preview_id, m.inline_preview.len());
+    if chat.requested.get(key) == Some(&print) {
         return;
     }
-    chat.requested.insert(msg_id.to_string(), key);
-    let _ = cmd.send(Cmd::FetchImage {
-        conv_id: chat.conv.id.clone(),
-        msg_id: msg_id.to_string(),
-        media: Box::new(m.clone()),
-        scale,
-    });
+    let media = Box::new(m.clone());
+    chat.requested.insert(key.to_string(), print);
+    let _ = cmd.send(Cmd::FetchImage { conv_id: chat.conv.id.clone(), key: key.to_string(), media, scale });
 }
 
-/// Champs de la pièce jointe d'une ligne, d'après la mémoire de la conversation.
+/// Image trop étroite pour porter l'heure (en points) : elle va dessous.
+const TIME_ON_IMAGE_MIN: f32 = 110.0;
+
+/// Pièces jointes d'une ligne, d'après la mémoire de la conversation.
 fn decorate(chat: &mut Chat, item: &mut MsgItem) {
-    let Some(m) = chat.media.get(item.id.as_str()) else {
-        item.kind = "".into();
+    // Sans texte, l'heure va sur la dernière pièce jointe, ou dessous si elle n'y tient pas.
+    item.time_below = item.text.is_empty();
+    let Some(a) = chat.media.get(item.id.as_str()) else {
+        item.media = ModelRc::default();
         return;
     };
-    let mime = m.mime_type();
-    let pending = m.availability() == MediaAvailability::Pending;
-    item.can_open = !pending && media::can_open(mime);
-    if mime.starts_with("image/") {
-        item.kind = "image".into();
-        let max = chat.img_max;
-        let (w, h) = match chat.images.get_mut(item.id.as_str()) {
-            Some(t) => {
-                let (img, w, h) = t.fit(max);
-                item.image = img;
-                item.has_image = true;
-                (w, h)
-            }
-            None => {
-                item.has_image = false;
-                let d = m.dimensions.as_ref();
-                media::display_size(d.map_or(0.0, |d| d.width as f32), d.map_or(0.0, |d| d.height as f32))
-            }
+    for (n, m) in a.media.iter().enumerate() {
+        let key = media_key(item.id.as_str(), n);
+        let mime = m.mime_type();
+        let pending = m.availability() == MediaAvailability::Pending;
+        let mut row = MediaItem {
+            can_open: !pending && media::can_open(mime),
+            last: n + 1 == a.media.len(),
+            ..Default::default()
         };
-        item.img_w = w;
-        item.img_h = h;
-        item.file = if pending { crate::i18n::tr("Receiving…") } else { crate::i18n::tr("Image") }.into();
-    } else {
-        item.kind = "file".into();
-        item.file = media::file_label(m, pending).into();
+        if mime.starts_with("image/") {
+            row.kind = "image".into();
+            let (w, h) = match chat.images.get_mut(&key) {
+                Some(t) => {
+                    let (img, w, h) = t.fit(chat.img_max);
+                    row.image = img;
+                    row.has_image = true;
+                    (w, h)
+                }
+                None => {
+                    let d = m.dimensions.as_ref();
+                    media::display_size(d.map_or(0.0, |d| d.width as f32), d.map_or(0.0, |d| d.height as f32))
+                }
+            };
+            row.img_w = w;
+            row.img_h = h;
+            row.file = if pending { crate::i18n::tr("Receiving…") } else { crate::i18n::tr("Image") }.into();
+        } else {
+            row.kind = "file".into();
+            row.file = media::file_label(m, pending).into();
+        }
+        if row.last {
+            item.time_below = item.text.is_empty() && row.kind == "image" && row.img_w < TIME_ON_IMAGE_MIN;
+        }
+        row.key = key.into();
+        if n >= a.rows.row_count() {
+            a.rows.push(row);
+        } else if a.rows.row_data(n).as_ref() != Some(&row) {
+            a.rows.set_row_data(n, row);
+        }
     }
+    while a.rows.row_count() > a.media.len() {
+        a.rows.remove(a.rows.row_count() - 1);
+    }
+    item.media = ModelRc::from(a.rows.clone());
 }
 
 /// Lien cliqué dans une bulle : seulement les adresses web, ouvertes hors du fil de
@@ -3151,20 +3291,37 @@ fn day_label(d: chrono::NaiveDate, today: chrono::NaiveDate) -> String {
 
 /// Fait défiler la conversation jusqu'en bas, une fois la mise en page refaite.
 fn scroll_later(chat: &Chat, main: &MainWindow) {
+    tick_later(chat, main, true);
+}
+
+/// Pareil, sauf si on est en train de lire plus haut : la vue ne bouge alors pas. Une
+/// conversation cachée ou réduite n'est pas lue : elle se retrouvera en bas.
+fn follow_later(chat: &Chat, main: &MainWindow) {
+    tick_later(chat, main, !chat.shown(main));
+}
+
+fn tick_later(chat: &Chat, main: &MainWindow, force: bool) {
+    let delay = Duration::from_millis(40);
     match &chat.view {
         View::Window(w) => {
             let weak = w.as_weak();
-            slint::Timer::single_shot(Duration::from_millis(40), move || {
-                if let Some(w) = weak.upgrade() {
+            slint::Timer::single_shot(delay, move || {
+                let Some(w) = weak.upgrade() else { return };
+                if force {
                     w.set_scroll_tick(w.get_scroll_tick().wrapping_add(1));
+                } else {
+                    w.set_follow_tick(w.get_follow_tick().wrapping_add(1));
                 }
             });
         }
         View::Main => {
             let weak = main.as_weak();
-            slint::Timer::single_shot(Duration::from_millis(40), move || {
-                if let Some(m) = weak.upgrade() {
+            slint::Timer::single_shot(delay, move || {
+                let Some(m) = weak.upgrade() else { return };
+                if force {
                     m.set_chat_scroll_tick(m.get_chat_scroll_tick().wrapping_add(1));
+                } else {
+                    m.set_chat_follow_tick(m.get_chat_follow_tick().wrapping_add(1));
                 }
             });
         }
@@ -3208,6 +3365,27 @@ fn looks_like_number(q: &str) -> bool {
     let q = q.trim();
     let digits = q.chars().filter(char::is_ascii_digit).count();
     digits >= 3 && q.chars().all(|c| c.is_ascii_digit() || " +.-()/".contains(c))
+}
+
+/// Le numéro contient les chiffres cherchés, quelle que soit leur écriture : « 06 12 » trouve
+/// « +33 6 12 34 56 78 », où le 0 de tête n'est pas.
+fn number_matches(number: &str, q: &str) -> bool {
+    if !looks_like_number(q) {
+        return false;
+    }
+    let digits = |s: &str| s.chars().filter(char::is_ascii_digit).collect::<String>();
+    let (number, q) = (digits(number), digits(q));
+    let short = q.strip_prefix("00").or_else(|| q.strip_prefix('0'));
+    number.contains(&q) || short.is_some_and(|s| s.len() >= 2 && number.contains(s))
+}
+
+/// La conversation répond à la recherche de la liste (déjà passée par [`fold`]) : nom,
+/// dernier message ou numéro.
+fn conv_matches(c: &Conversation, q: &str) -> bool {
+    q.is_empty()
+        || fold(&c.name).contains(q)
+        || c.preview.as_ref().is_some_and(|p| fold(&p.text).contains(q))
+        || c.other_number().is_some_and(|n| number_matches(n, q))
 }
 
 /// Chiffres seulement, avec le « + » de tête s'il y en a un.
@@ -3261,13 +3439,14 @@ fn msg_item(m: &Message, conv: &Conversation) -> MsgItem {
         body: media::styled_body(&text),
         text: text.into(),
         // Remplis par decorate, d'après la mémoire des pièces jointes.
-        kind: Default::default(),
-        has_image: false,
-        image: Default::default(),
-        img_w: 0.0,
-        img_h: 0.0,
-        file: Default::default(),
-        can_open: false,
+        media: Default::default(),
+        time_below: false,
+        // Remplis par fill_quote, d'après le message cité.
+        quote_id: m.reply_to.as_deref().unwrap_or_default().into(),
+        quote: Default::default(),
+        quote_author: Default::default(),
+        quote_loaded: false,
+        reactions: reactions(m).into(),
         ours,
         notice,
         meta: meta.into(),
@@ -3281,6 +3460,55 @@ fn msg_item(m: &Message, conv: &Conversation) -> MsgItem {
         current: false,
         receipt: receipt(m).into(),
     }
+}
+
+/// Réactions à un message : « 👍 2  ❤️ », le nombre seulement à partir de deux personnes.
+fn reactions(m: &Message) -> String {
+    m.reactions
+        .iter()
+        .filter(|g| !g.participant_ids.is_empty())
+        .map(|g| {
+            // Réaction par une image (autocollant) : pas d'emoji.
+            let emoji = if g.emoji.is_empty() { "🖼" } else { g.emoji.as_str() };
+            match g.participant_ids.len() {
+                1 => emoji.to_string(),
+                n => format!("{emoji} {n}"),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("  ")
+}
+
+/// Longueur maximale du texte cité au-dessus d'une réponse, en caractères.
+const QUOTE_MAX: usize = 80;
+
+/// Message auquel répond `item` : auteur et début du texte, s'il est chargé (`original`).
+fn fill_quote(item: &mut MsgItem, original: Option<&MsgItem>, conv: &Conversation) {
+    use crate::i18n::tr;
+    if item.quote_id.is_empty() {
+        return;
+    }
+    let Some(o) = original else {
+        item.quote = tr("Earlier message").into();
+        return;
+    };
+    item.quote_loaded = true;
+    item.quote_author = if o.ours {
+        tr("You").into()
+    } else if conv.is_group {
+        // L'auteur, sous ses messages dans un groupe.
+        o.meta.clone()
+    } else {
+        conv.name.as_str().into()
+    };
+    let text = one_line(&o.text);
+    item.quote = if text.is_empty() {
+        o.media.row_data(0).map_or_else(|| tr("Message").into(), |p| p.file)
+    } else if text.chars().count() > QUOTE_MAX {
+        format!("{}…", text.chars().take(QUOTE_MAX).collect::<String>().trim_end()).into()
+    } else {
+        text.into()
+    };
 }
 
 /// Texte d'une bulle : fins de ligne Windows ou anciennes (\r) ramenées à \n, blancs et
@@ -3448,6 +3676,64 @@ mod tests {
         assert_eq!(clean_number(" +33 6.12-34 "), "+3361234");
         assert_eq!(clean_number("06 12"), "0612");
         assert_eq!(fold("Léna Çà"), "lena ca");
+    }
+
+    #[test]
+    fn recherche_dans_la_liste() {
+        let c = Conversation {
+            name: "Léna Noël".into(),
+            preview: Some(gmessages_proto::Preview { text: "À bientôt".into(), ..Default::default() }),
+            ..Default::default()
+        };
+        for q in ["", "lena", "NOËL", "noel", " bientot"] {
+            assert!(conv_matches(&c, &fold(q.trim())), "{q}");
+        }
+        assert!(!conv_matches(&c, "marie"));
+        // Numéros : écriture française ou internationale, avec ou sans espaces.
+        for q in ["0612", "06 12 34", "+33 6 12", "0033612", "345"] {
+            assert!(number_matches("+33 6 12 34 56 78", q), "{q}");
+        }
+        assert!(!number_matches("+33 6 12 34 56 78", "0713"));
+        // Pas un numéro : trop court, ou du texte.
+        assert!(!number_matches("+33 6 12 34 56 78", "12"));
+        assert!(!number_matches("+33 6 12 34 56 78", "rdv 12h34"));
+    }
+
+    #[test]
+    fn reactions_et_citations() {
+        let _langue = crate::i18n::test_lock();
+        let group = |emoji: &str, n: usize| gmessages_proto::ReactionGroup {
+            emoji: emoji.into(),
+            participant_ids: (0..n).map(|i| i.to_string()).collect(),
+            ..Default::default()
+        };
+        // Réaction retirée (plus personne) : rien.
+        let m = Message { reactions: vec![group("👍", 2), group("❤️", 1), group("😮", 0)], ..Default::default() };
+        assert_eq!(reactions(&m), "👍 2  ❤️");
+        assert_eq!(reactions(&Message::default()), "");
+
+        let conv = Conversation { name: "Emma".into(), ..Default::default() };
+        let reply = || MsgItem { quote_id: "m1".into(), ..Default::default() };
+        let mut item = reply();
+        fill_quote(&mut item, None, &conv);
+        assert_eq!((item.quote.as_str(), item.quote_author.as_str(), item.quote_loaded), ("Earlier message", "", false));
+        let mut item = reply();
+        fill_quote(&mut item, Some(&MsgItem { text: "Hi\nthere".into(), ..Default::default() }), &conv);
+        assert_eq!((item.quote.as_str(), item.quote_author.as_str(), item.quote_loaded), ("Hi there", "Emma", true));
+        // Image seule, de nous ; long texte raccourci.
+        let photo = Rc::new(VecModel::from(vec![MediaItem { file: "Image".into(), ..Default::default() }]));
+        let mut item = reply();
+        fill_quote(&mut item, Some(&MsgItem { ours: true, media: ModelRc::from(photo), ..Default::default() }), &conv);
+        assert_eq!((item.quote.as_str(), item.quote_author.as_str()), ("Image", "You"));
+        let mut item = reply();
+        fill_quote(&mut item, Some(&MsgItem { text: "é".repeat(200).as_str().into(), ..Default::default() }), &conv);
+        assert_eq!(item.quote.chars().count(), QUOTE_MAX + 1);
+    }
+
+    #[test]
+    fn reperes_des_pieces_jointes() {
+        assert_eq!(split_media_key(&media_key("a#b", 3)), Some(("a#b", 3)));
+        assert_eq!(split_media_key("sans rang"), None);
     }
 
     #[test]
