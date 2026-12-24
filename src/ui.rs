@@ -217,6 +217,8 @@ struct Chat {
     /// Rempli depuis la mémoire : la réponse du téléphone n'applique que ce qui a changé
     /// (tout reconstruire faisait sauter la vue).
     from_cache: bool,
+    /// Heure de la dernière ligne quand la page a été demandée (voir `gone`).
+    asked: i64,
     /// Libération d'une fenêtre de conversation fermée depuis un moment.
     release_timer: slint::Timer,
     /// Pièces jointes de chaque message.
@@ -245,6 +247,7 @@ impl Chat {
             loading_older: false,
             loaded: false,
             from_cache: false,
+            asked: i64::MIN,
             release_timer: slint::Timer::default(),
             media: HashMap::new(),
             images: HashMap::new(),
@@ -266,6 +269,24 @@ impl Chat {
             label_rows(self, i.saturating_sub(1)..i + 1);
         }
         self.forget_media(id, 0);
+        if is_local(id) {
+            return;
+        }
+        // Réponses qui le citent : plus rien à montrer ni à rejoindre.
+        for i in 0..self.model.row_count() {
+            if let Some(mut r) = self.model.row_data(i)
+                && r.quote_id == id
+            {
+                r.quote_loaded = false;
+                r.quote_author = Default::default();
+                r.quote = crate::i18n::tr("Message deleted").into();
+                self.model.set_row_data(i, r);
+            }
+        }
+    }
+    /// La première page va être redemandée : ce qui suit la dernière ligne sera plus récent.
+    fn page_asked(&mut self) {
+        self.asked = self.keys.iter().rev().find(|k| !is_local(&k.1)).map_or(i64::MIN, |k| k.0);
     }
     /// Pièce jointe désignée par son repère.
     fn media_at(&self, key: &str) -> Option<&Media> {
@@ -689,6 +710,9 @@ pub fn init(main: &MainWindow, cmd: UnboundedSender<Cmd>, settings: Settings, up
             s.filter = fold(t.trim());
             s.refresh_list();
         });
+    });
+    main.on_unread_only_changed(|| {
+        with(|s| s.refresh_list());
     });
     let c = cmd.clone();
     main.on_retry(move |forget| {
@@ -1215,6 +1239,7 @@ impl State {
         self.live.clear();
         self.read_sent.clear();
         self.filter.clear();
+        self.main.set_unread_only(false);
         self.main.set_new_query("".into());
         self.contact_model.set_vec(Vec::new());
         self.alert_conv = None;
@@ -1300,14 +1325,15 @@ impl State {
         let today = Local::now().date_naive();
         let now = self.clock.unwrap_or_else(|| Timestamp::now().as_micros());
         let mut oldest_code: Option<i64> = None;
-        self.convs
-            .sort_by_key(|c| std::cmp::Reverse(c.last_activity.as_micros()));
+        self.convs.sort_by_key(list_order);
+        let unread_only = self.main.get_unread_only();
         let items: Vec<ConvItem> = self
             .convs
             .iter()
             // Transfert : seulement les conversations où l'on peut écrire.
             .filter(|c| self.forward.is_none() || !c.read_only)
             .filter(|c| conv_matches(c, &self.filter))
+            .filter(|c| !unread_only || c.unread)
             .map(|c| ConvItem {
                 id: c.id.as_str().into(),
                 name: c.name.as_str().into(),
@@ -1324,6 +1350,7 @@ impl State {
                 time: short_time(c.last_activity, today).into(),
                 unread: c.unread,
                 muted: self.settings.muted_chats.contains(&c.id),
+                pinned: c.pinned,
                 typing: self.typing.contains_key(&c.id),
                 code: match list_code(c, &self.list_codes, now) {
                     Some((code, at)) => {
@@ -1910,7 +1937,8 @@ impl State {
 
     /// Après une nouvelle connexion : recharge les conversations ouvertes.
     pub fn reload_open_chats(&mut self) {
-        for id in self.chats.keys() {
+        for (id, chat) in &mut self.chats {
+            chat.page_asked();
             let _ = self.cmd.send(Cmd::LoadMessages(id.clone()));
         }
     }
@@ -1936,6 +1964,7 @@ impl State {
         let scale = chat.window(&self.main).scale_factor();
         upsert_batch(chat, &page.msgs, &self.cmd, scale);
         chat.from_cache = true;
+        chat.page_asked();
         chat.loaded = true;
         chat.older = page.older.clone();
         chat.show_older(&self.main);
@@ -1970,35 +1999,23 @@ impl State {
         for m in &msgs {
             self.take_echo(m);
         }
-        // Vue remplie depuis la mémoire : seulement les messages nouveaux ou modifiés, et
-        // ceux de la mémoire que le téléphone n'a plus (supprimés) disparaissent.
-        let diff: Option<(Vec<Message>, Vec<String>)> = match (self.chats.get(conv_id), self.msg_cache.get(conv_id)) {
+        // Vue remplie depuis la mémoire : seulement les messages nouveaux ou modifiés.
+        let diff: Option<Vec<Message>> = match (self.chats.get(conv_id), self.msg_cache.get(conv_id)) {
             (Some(chat), Some(page)) if chat.from_cache => {
-                let changed = msgs.iter().filter(|m| !page.msgs.contains(m)).cloned().collect();
-                // Seulement dans l'intervalle couvert par la page reçue (ou tout, si elle va
-                // jusqu'au début de la conversation).
-                let since = if older.is_none() {
-                    i64::MIN
-                } else {
-                    msgs.iter().map(|m| m.timestamp.as_micros()).min().unwrap_or(i64::MAX)
-                };
-                let removed = page
-                    .msgs
-                    .iter()
-                    .filter(|c| c.timestamp.as_micros() >= since && !msgs.iter().any(|m| m.id == c.id))
-                    .map(|c| c.id.clone())
-                    .collect();
-                Some((changed, removed))
+                Some(msgs.iter().filter(|m| !page.msgs.contains(m)).cloned().collect())
             }
             _ => None,
         };
         self.cache_page(conv_id, &msgs, &older);
-        if let Some((changed, removed)) = diff {
+        // Supprimés sur le téléphone sans que RCSTalk l'ait su (coupure, conversation fermée).
+        if let Some(chat) = self.chats.get_mut(conv_id) {
+            for id in gone(&chat.keys, &msgs, older.is_none(), chat.asked) {
+                chat.remove_row(&id);
+            }
+        }
+        if let Some(changed) = diff {
             let Some(chat) = self.chats.get_mut(conv_id) else { return };
             let scale = chat.window(&self.main).scale_factor();
-            for id in &removed {
-                chat.remove_row(id);
-            }
             let mut at_end = false;
             for m in &changed {
                 at_end |= upsert_in_chat(chat, m, &self.cmd, scale);
@@ -2154,6 +2171,7 @@ impl State {
         self.forward = Some(text);
         self.filter.clear();
         self.main.set_filter("".into());
+        self.main.set_unread_only(false);
         self.close_inline();
         self.refresh_list();
         self.show_main();
@@ -2180,13 +2198,50 @@ impl State {
         }
     }
 
+    /// Supprimé sur le téléphone : il disparaît de la conversation, de la mémoire, de la réponse
+    /// en cours, de l'alerte et du code à copier.
+    fn message_deleted(&mut self, conv_id: &str, msg_id: &str) {
+        if let Some(page) = self.msg_cache.get_mut(conv_id) {
+            page.msgs.retain(|x| x.id != msg_id);
+        }
+        self.forget_alert(conv_id, msg_id);
+        let Some(chat) = self.chats.get_mut(conv_id) else { return };
+        if chat.reply_id(&self.main).as_deref() == Some(msg_id) {
+            chat.set_reply(&self.main, None);
+        }
+        chat.remove_row(msg_id);
+        if chat.search.is_some() {
+            chat.show_search_status(&self.main);
+        }
+        follow_later(chat, &self.main);
+    }
+
+    /// Son code n'est plus proposé et son alerte se ferme (sauf si une réponse y est commencée).
+    fn forget_alert(&mut self, conv_id: &str, msg_id: &str) {
+        if self.list_codes.get(conv_id).is_some_and(|v| v.0 == msg_id) {
+            self.list_codes.remove(conv_id);
+            self.refresh_list();
+        }
+        if self.alert_msg.as_deref() == Some(msg_id) && self.alert.as_ref().is_some_and(|a| a.get_draft().is_empty()) {
+            self.hide_alert();
+        }
+    }
+
     pub fn message_upserted(&mut self, m: Message, old: bool) {
+        if m.status == MessageStatus::DELETED {
+            self.message_deleted(&m.conversation_id, &m.id);
+            return;
+        }
+        // Retiré par son auteur : la bulle reste, vide, comme sur le téléphone.
+        if m.is_deleted() {
+            self.forget_alert(&m.conversation_id, &m.id);
+        }
         let replaced = self.take_echo(&m);
         let ts = m.timestamp.as_micros();
         let shown = self.chats.get(&m.conversation_id).is_some_and(|c| c.keys.iter().any(|(_, id)| *id == m.id));
         let known = shown || self.msg_cache.get(&m.conversation_id).is_some_and(|p| p.msgs.iter().any(|x| x.id == m.id));
         let changed = known && Timestamp::now().as_micros() - ts > KNOWN_QUIET_MICROS;
-        let fresh = m.is_incoming() && !old && !changed;
+        let fresh = m.is_incoming() && !m.is_deleted() && !old && !changed;
         if let Some(page) = self.msg_cache.get_mut(&m.conversation_id) {
             // Plus ancien que la page gardée (réaction à un vieux message) : il laisserait un
             // trou entre lui et elle.
@@ -2807,8 +2862,12 @@ impl State {
             }
         }
         let mut text = one_line(&m.text());
-        if text.is_empty() && m.media().next().is_some() {
-            text = crate::i18n::tr("[attachment]").into();
+        if text.is_empty() {
+            text = match subject(m) {
+                s if !s.is_empty() => one_line(s),
+                _ if m.media().next().is_some() || m.status.is_awaiting_download() => crate::i18n::tr("[attachment]").into(),
+                _ => note(m).into(),
+            };
         }
         let can_reply = conv.is_some_and(|c| !c.read_only);
         let code = if m.is_ours() { None } else { crate::codes::find_code(&m.text()) };
@@ -3154,9 +3213,11 @@ impl State {
         );
         // « Cacher expéditeur et contenu » : pas de noms dans le menu non plus.
         let recent = if self.settings.hide_notification_content { 0 } else { TRAY_RECENT };
-        let entries = self
-            .convs
-            .iter()
+        // Les dernières actives, pas les épinglées.
+        let mut convs: Vec<&Conversation> = self.convs.iter().collect();
+        convs.sort_by_key(|c| std::cmp::Reverse(c.last_activity.as_micros()));
+        let entries = convs
+            .into_iter()
             .take(recent)
             .map(|c| {
                 let name = one_line(&c.name);
@@ -3484,6 +3545,10 @@ fn read_prefs(p: &Prefs, st: &mut Settings) {
 
 /// Ajoute ou met à jour un message ; vrai s'il a été ajouté en bas.
 fn upsert_in_chat(chat: &mut Chat, m: &Message, cmd: &UnboundedSender<Cmd>, scale: f32) -> bool {
+    if hidden(m) {
+        chat.remove_row(&m.id);
+        return false;
+    }
     let mut item = prepare_item(chat, m, cmd, scale);
     if !item.quote_id.is_empty() {
         let original = chat.model.iter().find(|r| r.id == item.quote_id);
@@ -3510,7 +3575,9 @@ fn upsert_in_chat(chat: &mut Chat, m: &Message, cmd: &UnboundedSender<Cmd>, scal
 
 /// Ligne d'un message, pièces jointes mémorisées et vignettes demandées.
 fn prepare_item(chat: &mut Chat, m: &Message, cmd: &UnboundedSender<Cmd>, scale: f32) -> MsgItem {
-    let media: Vec<Media> = m.media().map(|(_, x)| x.clone()).collect();
+    // Rien à montrer : pas de « Réception… » pour une pièce jointe que personne ne reçoit.
+    let media: Vec<Media> =
+        if note(m).is_empty() { m.media().map(|(_, x)| x.clone()).collect() } else { Vec::new() };
     let n = media.len();
     chat.forget_media(&m.id, n);
     if n > 0 {
@@ -3542,15 +3609,20 @@ fn upsert_batch(chat: &mut Chat, msgs: &[Message], cmd: &UnboundedSender<Cmd>, s
     if msgs.is_empty() {
         return;
     }
+    let hide: HashSet<&str> = msgs.iter().filter(|m| hidden(m)).map(|m| m.id.as_str()).collect();
+    for id in &hide {
+        chat.forget_media(id, 0);
+    }
     let mut rows: Vec<(i64, String, MsgItem)> = chat
         .keys
         .iter()
         .cloned()
         .zip(chat.model.iter())
         .map(|((t, id), item)| (t, id, item))
+        .filter(|r| !hide.contains(r.1.as_str()))
         .collect();
     let mut index: HashMap<String, usize> = rows.iter().enumerate().map(|(i, r)| (r.1.clone(), i)).collect();
-    for m in msgs {
+    for m in msgs.iter().filter(|m| !hide.contains(m.id.as_str())) {
         let item = prepare_item(chat, m, cmd, scale);
         let ts = m.timestamp.as_micros();
         match index.get(&m.id) {
@@ -3964,6 +4036,11 @@ fn number_matches(number: &str, q: &str) -> bool {
 
 /// La conversation répond à la recherche de la liste (déjà passée par [`fold`]) : nom,
 /// dernier message ou numéro.
+/// Ordre de la liste, celui du téléphone : les épinglées, puis les plus récentes.
+fn list_order(c: &Conversation) -> (bool, std::cmp::Reverse<i64>) {
+    (!c.pinned, std::cmp::Reverse(c.last_activity.as_micros()))
+}
+
 fn conv_matches(c: &Conversation, q: &str) -> bool {
     q.is_empty()
         || fold(&c.name).contains(q)
@@ -3986,14 +4063,71 @@ fn typing_label(c: &Conversation) -> String {
     }
 }
 
+/// Messages que le téléphone n'a plus : absents de la page reçue alors qu'elle couvre leur heure.
+/// `whole` : la page remonte au début de la conversation. `asked` : heure de la dernière ligne
+/// au moment de la demande ; un message arrivé depuis manque à la réponse sans être supprimé.
+fn gone(keys: &[(i64, String)], page: &[Message], whole: bool, asked: i64) -> Vec<String> {
+    let times = || page.iter().map(|m| m.timestamp.as_micros());
+    let (Some(first), Some(last)) = (times().min(), times().max()) else { return Vec::new() };
+    let until = last.max(asked);
+    keys.iter()
+        .filter(|(t, id)| (whole || *t > first) && *t <= until && !is_local(id) && !page.iter().any(|m| m.id == *id))
+        .map(|(_, id)| id.clone())
+        .collect()
+}
+
+/// Texte d'une bulle ou d'un avis. Un MMS sans texte peut n'avoir qu'un objet.
+fn message_text(m: &Message) -> String {
+    if m.is_deleted() {
+        return String::new();
+    }
+    if m.is_system_notice() && !m.status_text.is_empty() {
+        return clean_text(&m.status_text);
+    }
+    match clean_text(&m.text()) {
+        t if t.is_empty() => clean_text(subject(m)),
+        t => t,
+    }
+}
+
+fn subject(m: &Message) -> &str {
+    m.subject.as_deref().unwrap_or_default()
+}
+
+/// Aucune ligne pour ce message : supprimé sur le téléphone, ou avis système sans texte.
+fn hidden(m: &Message) -> bool {
+    m.status == MessageStatus::DELETED || (m.is_system_notice() && message_text(m).is_empty())
+}
+
+/// Message sans contenu à montrer : la phrase qui dit pourquoi ("" : il en a un, ou il arrive).
+fn note(m: &Message) -> &'static str {
+    use crate::i18n::tr;
+    if m.is_deleted() {
+        return tr("Message deleted");
+    }
+    let received = m.media().any(|(_, x)| x.availability() != MediaAvailability::Pending);
+    if m.is_system_notice() || m.is_pending() || received || !clean_text(&m.text()).is_empty() {
+        return "";
+    }
+    let coming = m.media().next().is_some();
+    match m.status.0 {
+        // Téléchargement automatique des MMS désactivé.
+        101 => tr("MMS waiting on your phone. Open Google Messages there to download it."),
+        102..=105 | 115 if !coming => tr("Receiving…"),
+        // Échec, annulé, trop gros, pas de données mobiles, interdit.
+        106 | 110..=112 | 118 => tr("The phone could not download this message."),
+        107 => tr("This message is no longer available."),
+        113 | 114 => tr("This message could not be decrypted."),
+        // Pièce jointe annoncée : sa ligne dit déjà « Réception… ».
+        _ if coming || !subject(m).is_empty() => "",
+        _ => tr("This message cannot be shown here. Open it on your phone."),
+    }
+}
+
 fn msg_item(m: &Message, conv: &Conversation) -> MsgItem {
     let notice = m.is_system_notice();
-    let text = if notice && !m.status_text.is_empty() {
-        m.status_text.clone()
-    } else {
-        m.text()
-    };
-    let text = clean_text(&text);
+    let text = message_text(m);
+    let note = note(m);
     let ours = m.is_ours();
     // Code à usage unique, seulement dans les messages reçus.
     let code = if ours || notice { None } else { crate::codes::find_code(&text) };
@@ -4024,6 +4158,7 @@ fn msg_item(m: &Message, conv: &Conversation) -> MsgItem {
             && !conv.read_only
             && !notice
             && !local
+            && note.is_empty()
             && failure.is_empty()
             && !m.is_pending(),
         failure: failure.into(),
@@ -4032,6 +4167,7 @@ fn msg_item(m: &Message, conv: &Conversation) -> MsgItem {
         link: links.join("\n").into(),
         body: media::styled_body(&text),
         text: text.into(),
+        note: note.into(),
         // Remplis par decorate, d'après la mémoire des pièces jointes.
         media: Default::default(),
         time_below: false,
@@ -4119,6 +4255,8 @@ fn fill_quote(item: &mut MsgItem, original: Option<&MsgItem>, conv: &Conversatio
         return;
     }
     let Some(o) = original else {
+        item.quote_loaded = false;
+        item.quote_author = Default::default();
         item.quote = tr("Earlier message").into();
         return;
     };
@@ -4139,7 +4277,11 @@ fn quoted(o: &MsgItem, conv: &Conversation) -> (slint::SharedString, slint::Shar
     };
     let text = one_line(&o.text);
     let text = if text.is_empty() {
-        o.media.row_data(0).map_or_else(|| tr("Message").into(), |p| p.file)
+        match o.media.row_data(0) {
+            Some(p) => p.file,
+            None if !o.note.is_empty() => o.note.clone(),
+            None => tr("Message").into(),
+        }
     } else if text.chars().count() > QUOTE_MAX {
         format!("{}…", text.chars().take(QUOTE_MAX).collect::<String>().trim_end()).into()
     } else {
@@ -4258,6 +4400,74 @@ mod tests {
         assert_eq!(next_morning(at(25, 8, 0)), at(26, 8, 0).timestamp());
         assert_eq!(dnd_end(at(25, 8, 0).timestamp()).as_deref(), Some("08:00"));
         assert_eq!(dnd_end(DND_FOREVER), None);
+    }
+
+    #[test]
+    fn epinglees_en_haut() {
+        let conv = |id: &str, at: i64, pinned: bool| Conversation {
+            id: id.into(),
+            last_activity: Timestamp::from_micros(at),
+            pinned,
+            ..Default::default()
+        };
+        let mut v = vec![conv("a", 1, false), conv("b", 2, true), conv("c", 9, false), conv("d", 5, true)];
+        v.sort_by_key(list_order);
+        assert_eq!(v.iter().map(|c| c.id.as_str()).collect::<String>(), "dbca");
+    }
+
+    #[test]
+    fn messages_disparus() {
+        let page = |at: &[i64]| -> Vec<Message> {
+            at.iter()
+                .map(|t| Message { id: t.to_string(), timestamp: Timestamp::from_micros(*t), ..Default::default() })
+                .collect()
+        };
+        let keys: Vec<(i64, String)> = [10, 20, 30, 40, 50].iter().map(|t| (*t, t.to_string())).collect();
+        let gone = |at: &[i64], whole, asked| gone(&keys, &page(at), whole, asked).join(" ");
+        // Rien avant le début de la page, sauf si elle remonte au début de la conversation.
+        assert_eq!(gone(&[20, 40, 50], false, 50), "30");
+        assert_eq!(gone(&[20, 40, 50], true, 50), "10 30");
+        // Le dernier : supprimé s'il était là à la demande, arrivé depuis sinon.
+        assert_eq!(gone(&[30, 40], false, 50), "50");
+        assert_eq!(gone(&[30, 40], false, 40), "");
+        // Réponse vide : on ne touche à rien.
+        assert_eq!(gone(&[], true, 50), "");
+    }
+
+    #[test]
+    fn messages_sans_contenu() {
+        let _langue = crate::i18n::test_lock();
+        let part = |content| MessagePart { part_id: None, content };
+        let text = || part(PartContent::Text("Hi".into()));
+        let file = |id: &str| part(PartContent::Media(Media { media_id: id.into(), ..Default::default() }));
+        let m = |status: i32, parts: Vec<MessagePart>| Message { id: "9".into(), status: MessageStatus(status), parts, ..Default::default() };
+        // Contenu présent, ou qui arrive : rien à dire.
+        for (status, parts) in [
+            (100, vec![text()]),
+            (100, vec![file("x")]),
+            (105, vec![file("")]),
+            (100, vec![file("")]),
+            (101, vec![text()]),
+            (5, vec![]),
+        ] {
+            assert_eq!(note(&m(status, parts)), "", "{status}");
+        }
+        for (status, wanted) in [(101, "MMS waiting"), (105, "Receiving"), (106, "could not download"), (107, "no longer"), (113, "decrypted"), (100, "cannot be shown"), (117, "deleted")] {
+            assert!(note(&m(status, vec![])).contains(wanted), "{status}");
+        }
+        // MMS à télécharger : la pièce jointe annoncée ne compte pas ; contenu inconnu.
+        assert!(!note(&m(101, vec![file("")])).is_empty());
+        assert!(!note(&m(100, vec![part(PartContent::Empty)])).is_empty());
+        // Objet seul : c'est le texte ; il n'efface pas « à télécharger ».
+        let with_subject = |status| Message { subject: Some("Holidays".into()), ..m(status, vec![]) };
+        assert_eq!((message_text(&with_subject(100)).as_str(), note(&with_subject(100))), ("Holidays", ""));
+        assert!(!note(&with_subject(101)).is_empty());
+        // Supprimé par son auteur : ni texte ni réponse. Supprimé sur le téléphone, avis vide : pas de ligne.
+        let rcs = Conversation { kind: ConversationType::Rcs, ..Default::default() };
+        let row = msg_item(&m(117, vec![text()]), &rcs);
+        assert!(row.text.is_empty() && !row.note.is_empty() && !row.can_answer);
+        assert!(hidden(&m(300, vec![text()])) && hidden(&m(210, vec![])));
+        assert!(!hidden(&m(117, vec![])) && !hidden(&m(210, vec![text()])));
     }
 
     #[test]

@@ -202,6 +202,35 @@ pub fn start(shots: Option<PathBuf>, video: Option<PathBuf>) {
             s.set_elsewhere(false);
             s.toggle_mute("climbing");
             s.set_dnd(0);
+            for c in s.convs.iter_mut().filter(|c| c.id == "mom") {
+                c.pinned = true;
+            }
+            s.refresh_list();
+        }),
+        Box::new(|s, d| {
+            shot(s.main.window(), d, "pinned");
+            s.main.set_unread_only(true);
+            s.refresh_list();
+        }),
+        Box::new(|s, d| {
+            shot(s.main.window(), d, "unread");
+            s.main.set_unread_only(false);
+            s.refresh_list();
+            s.open_chat("olivia");
+        }),
+        // MMS resté sur le téléphone, message retiré par son auteur, message supprimé.
+        Box::new(|s, _| {
+            let empty = |id: &str, status: MessageStatus, minutes: u32| Message {
+                status,
+                ..msg("olivia", id, "olivia-p", 0, minutes, None, None)
+            };
+            s.message_upserted(empty("o3", MessageStatus::WAITING_MANUAL_DOWNLOAD, 0), true);
+            s.message_upserted(empty("o4", MessageStatus::RECEIVED_DELETED, 1), true);
+            s.message_upserted(empty("o1", MessageStatus::DELETED, 0), true);
+        }),
+        Box::new(|s, d| {
+            shot(s.main.window(), d, "no-content");
+            s.main.set_view("list".into());
             s.settings.conversations_in_windows = true;
             s.open_chat("climbing");
             if let Some(Chat { view: View::Window(w), .. }) = s.chats.get("climbing") {

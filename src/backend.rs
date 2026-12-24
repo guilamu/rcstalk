@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicI64, Ordering::SeqCst};
 
 use gmessages_proto::{
     AccountPairingOptions, Alert, BotGuardAttestation, CancelToken, Client, Config, Conversation, Cursor, Error, Event, Folder,
-    GetOrCreateOutcome, LogoutReason, Media, MediaAvailability, OutgoingMessage, PairingError, ReactionOp, SendResult, Session,
+    GetOrCreateOutcome, LogoutReason, Media, MediaAvailability, MessageStatus, OutgoingMessage, PairingError, ReactionOp, SendResult, Session,
     Timestamp, pair_with_google_account,
 };
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -53,6 +53,13 @@ static SILENT: AtomicBool = AtomicBool::new(false);
 static REFRESH: AtomicBool = AtomicBool::new(false);
 /// Coupure (µs) après laquelle la liste est redemandée : elle a pu changer entre-temps.
 const LONG_CUT: i64 = 60 * 1_000_000;
+/// Le téléphone réécrit sa base (début, µs Unix ; 0 : non). Il annonce alors comme supprimés des
+/// messages qu'il garde (mautrix-gmessages les écarte aussi).
+static SYNCING: AtomicI64 = AtomicI64::new(0);
+/// Suppressions écartées pendant ce temps : tout est relu à la fin.
+static SKIPPED: AtomicBool = AtomicBool::new(false);
+/// Au-delà (µs), la fin de la synchronisation a été manquée.
+const SYNC_MAX: i64 = 10 * 60 * 1_000_000;
 
 /// Ordres envoyés par l'interface.
 pub enum Cmd {
@@ -631,6 +638,8 @@ async fn run(mut rx: UnboundedReceiver<Cmd>) {
         CUT.store(0, SeqCst);
         SILENT.store(false, SeqCst);
         REFRESH.store(false, SeqCst);
+        SYNCING.store(0, SeqCst);
+        SKIPPED.store(false, SeqCst);
         let connected_at = std::time::Instant::now();
         ui::post(|s| {
             s.show_state("ready", "");
@@ -780,6 +789,19 @@ fn handle_event(client: &Client, ev: Event) {
             ui::post(|s| s.set_footer(""));
         }
         Event::ConversationUpdated(c) => ui::post(move |s| s.upsert_conversation(*c)),
+        Event::MessageUpserted { message, .. }
+            if message.status == MessageStatus::DELETED
+                && Timestamp::now().as_micros() - SYNCING.load(SeqCst) < SYNC_MAX =>
+        {
+            SKIPPED.store(true, SeqCst);
+        }
+        Event::Alert(Alert::SyncStarted) => SYNCING.store(Timestamp::now().as_micros(), SeqCst),
+        Event::Alert(Alert::SyncComplete) => {
+            SYNCING.store(0, SeqCst);
+            if SKIPPED.swap(false, SeqCst) && !client.is_passive() {
+                refresh(client);
+            }
+        }
         Event::MessageUpserted { message, old } => {
             ui::post(move |s| s.message_upserted(*message, old))
         }

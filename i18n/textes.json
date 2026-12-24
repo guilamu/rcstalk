@@ -231,5 +231,15 @@
   {"en":"Messages is open elsewhere","fr":"Messages ouvert ailleurs","es":"Abierto en otro navegador"},
   {"en":"Use here","fr":"Utiliser ici","es":"Usar aquí"},
   {"en":"RCSTalk is paused","fr":"RCSTalk est en pause","es":"RCSTalk está en pausa"},
-  {"en":"Messages is open in another browser: new messages no longer arrive here.","fr":"Messages est ouvert dans un autre navigateur : les nouveaux messages n'arrivent plus ici.","es":"Mensajes está abierto en otro navegador: los mensajes nuevos ya no llegan aquí."}
+  {"en":"Messages is open in another browser: new messages no longer arrive here.","fr":"Messages est ouvert dans un autre navigateur : les nouveaux messages n'arrivent plus ici.","es":"Mensajes está abierto en otro navegador: los mensajes nuevos ya no llegan aquí."},
+  {"en":"Pinned","fr":"Épinglée","es":"Fijada"},
+  {"en":"Unread only","fr":"Non lus seulement","es":"Solo no leídos"},
+  {"en":"No unread conversations","fr":"Aucune conversation non lue","es":"No hay conversaciones sin leer"},
+  {"en":"Show all","fr":"Tout afficher","es":"Mostrar todo"},
+  {"en":"Message deleted","fr":"Message supprimé","es":"Mensaje eliminado"},
+  {"en":"MMS waiting on your phone. Open Google Messages there to download it.","fr":"MMS en attente sur le téléphone. Ouvrez-y Google Messages pour le télécharger.","es":"MMS pendiente en el teléfono. Abre allí Mensajes de Google para descargarlo."},
+  {"en":"The phone could not download this message.","fr":"Le téléphone n'a pas pu télécharger ce message.","es":"El teléfono no pudo descargar este mensaje."},
+  {"en":"This message is no longer available.","fr":"Ce message n'est plus disponible.","es":"Este mensaje ya no está disponible."},
+  {"en":"This message could not be decrypted.","fr":"Ce message n'a pas pu être déchiffré.","es":"No se pudo descifrar este mensaje."},
+  {"en":"This message cannot be shown here. Open it on your phone.","fr":"Ce message ne peut pas être affiché ici. Ouvrez-le sur le téléphone.","es":"Este mensaje no se puede mostrar aquí. Ábrelo en el teléfono."}
 ]

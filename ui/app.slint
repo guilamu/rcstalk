@@ -9,6 +9,8 @@ export struct ConvItem {
     unread: bool,
     // Alertes coupées pour cette conversation.
     muted: bool,
+    // Épinglée sur le téléphone : en haut de la liste.
+    pinned: bool,
     typing: bool,
     // Code à usage unique du dernier message reçu (vide : pas de bouton).
     code: string,
@@ -40,6 +42,8 @@ export struct MsgItem {
     // Texte brut (vide : pas de bulle de texte) et le même avec ses liens cliquables.
     text: string,
     body: styled-text,
+    // Rien à montrer (MMS resté sur le téléphone, message supprimé…) : la phrase qui le dit.
+    note: string,
     // Pièces jointes, l'une sous l'autre au-dessus du texte.
     media: [MediaItem],
     // L'heure ne tient pas dans la bulle (image trop étroite, message vide) : dessous.
@@ -755,6 +759,17 @@ component ConvRow inherits Rectangle {
                         overflow: elide;
                         horizontal-stretch: 1;
                     }
+                    if root.item.pinned: VerticalLayout {
+                        alignment: center;
+                        Image {
+                            source: @image-url("icons/list-pin.svg");
+                            width: 14px;
+                            height: 14px;
+                            colorize: Theme.muted;
+                            accessible-role: image;
+                            accessible-label: @tr("Pinned");
+                        }
+                    }
                     if root.item.muted: VerticalLayout {
                         alignment: center;
                         Image {
@@ -1037,6 +1052,31 @@ component SmallButton inherits Rectangle {
     }
     touch := TouchArea {
         clicked => { root.clicked(); }
+    }
+}
+
+// Filtre « Non lus » : dit pourquoi la liste est courte, et comment la retrouver entière.
+component UnreadBar inherits Rectangle {
+    in property <bool> empty;
+    callback show-all();
+    height: 32px;
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 8px;
+        Muted {
+            text: root.empty ? @tr("No unread conversations") : @tr("Unread only");
+            overflow: elide;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+        }
+        VerticalLayout {
+            alignment: center;
+            LinkButton {
+                text: @tr("Show all");
+                clicked => { root.show-all(); }
+            }
+        }
     }
 }
 
@@ -1683,6 +1723,33 @@ component ChatPane inherits Rectangle {
                                         color: Palette.alternate-foreground;
                                         vertical-alignment: center;
                                         overflow: elide;
+                                    }
+                                }
+                            }
+                        }
+                        // Même contour vide pour tout ce qui ne peut pas être montré ici. Texte hors
+                        // mise en page, comme celui des bulles.
+                        if m.note != "": Rectangle {
+                            border-radius: 8px;
+                            border-width: 1px;
+                            border-color: Palette.foreground.with-alpha(0.20);
+                            HorizontalLayout {
+                                padding-left: 11px;
+                                padding-right: 11px;
+                                padding-top: 7px;
+                                padding-bottom: 7px;
+                                Rectangle {
+                                    width: min(about.preferred-width, lv.visible-width * 0.8 - 22px);
+                                    height: about.preferred-height;
+                                    about := Text {
+                                        x: 0;
+                                        y: 0;
+                                        width: parent.width;
+                                        text: m.note;
+                                        font-size: 13px;
+                                        font-italic: true;
+                                        color: Theme.muted;
+                                        wrap: word-wrap;
                                     }
                                 }
                             }
@@ -2389,6 +2456,9 @@ export component MainWindow inherits Window {
     // Clic droit sur une conversation : fenêtre à part (vrai : gardée au premier plan).
     callback detach-conversation(string, bool);
     callback filter-changed(string);
+    // Seulement les conversations non lues.
+    in-out property <bool> unread-only;
+    callback unread-only-changed();
     callback retry(bool);
     callback pair();
     callback chat-send(string);
@@ -2521,6 +2591,17 @@ export component MainWindow inherits Window {
                 HorizontalLayout {
                     spacing: 2px;
                     IconButton {
+                        icon: @image-url("icons/list-filter.svg");
+                        icon-size: 18px;
+                        tint: Theme.muted;
+                        active: root.unread-only;
+                        label: @tr("Unread only");
+                        clicked => {
+                            root.unread-only = !root.unread-only;
+                            root.unread-only-changed();
+                        }
+                    }
+                    IconButton {
                         icon: @image-url("icons/list-new.svg");
                         icon-size: 18px;
                         tint: Palette.accent-background;
@@ -2559,6 +2640,13 @@ export component MainWindow inherits Window {
             if root.forwarding: ForwardBar {
                 text: root.forward-text;
                 cancel => { root.cancel-forward(); }
+            }
+            if root.unread-only: UnreadBar {
+                empty: root.conversations.length == 0;
+                show-all => {
+                    root.unread-only = false;
+                    root.unread-only-changed();
+                }
             }
             ListView {
                 vertical-stretch: 1;

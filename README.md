@@ -2,7 +2,7 @@
 
 **A native, lightweight portable Windows client for your phone's SMS and RCS, in small windows inspired by Google Talk.**
 
-**Current version: v0.1.29** · [Download for Windows](https://github.com/guilamu/rcstalk/releases/latest) (portable .exe)
+**Current version: v0.1.30** · [Download for Windows](https://github.com/guilamu/rcstalk/releases/latest) (portable .exe)
 
 ![RCSTalk: conversation list, a conversation, a separate group window, a new conversation and an alert](captures/rcstalk.png)
 
@@ -32,6 +32,8 @@ and RCS:
 - Conversation list with search (names, last messages, numbers; accents do not matter), unread
   messages in bold, and "Typing…" indicators.
   The list updates live and shows the last known list instantly at startup.
+- Conversations **pinned on your phone** stay at the top, and the filter button shows only the
+  **unread** ones.
 - Conversations in the main window or **one window per conversation** (Google Talk
   style), with a pin button to keep a window on top. Right-click a conversation in the list
   to open it in its own window, pinned on top if you like; pinned windows come back where you
@@ -148,6 +150,21 @@ rcstalk --demo [--dark] [--no-taskbar] [--shots <folder>]
 ```
 
 ## Changelog
+
+### 0.1.30 (2026-12-24)
+
+**Added**
+
+- Conversations pinned on your phone stay at the top of the list, with a pin next to the time.
+- A filter button next to the search field shows only unread conversations.
+- A message with nothing to show now says why: MMS still waiting on your phone, failed download, expired or
+  deleted message, content that RCSTalk cannot show. It used to leave an empty space. An MMS with only a
+  subject shows its subject.
+
+**Fixed**
+
+- A message deleted on your phone stayed in an open conversation. It now disappears, along with its alert
+  and its code button, even if it was deleted while RCSTalk was disconnected.
 
 ### 0.1.29 (2026-12-24)
 
