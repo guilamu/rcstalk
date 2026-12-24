@@ -188,7 +188,37 @@ fn clear_files(dir: &Path) {
     let _ = std::fs::remove_dir(dir);
 }
 
-/// « 1,2 Mo » / « 340 Ko ».
+/// Nom d'un fichier choisi ici, sans son dossier.
+pub fn file_name(p: &Path) -> String {
+    p.file_name().map_or_else(|| "file".into(), |n| n.to_string_lossy().into_owned())
+}
+
+/// Pourquoi un fichier déposé sur la fenêtre ne peut pas partir (`None` : il peut).
+pub fn cannot_send(p: &Path) -> Option<String> {
+    use crate::i18n::trf;
+    let name = file_name(p);
+    match std::fs::metadata(p) {
+        Ok(m) if m.is_dir() => Some(trf("{}: folders cannot be sent.", &[&name])),
+        Ok(m) if m.len() > SEND_MAX_BYTES => {
+            Some(trf("{}: file too large (more than {} MB).", &[&name, &(SEND_MAX_BYTES >> 20)]))
+        }
+        Ok(_) => None,
+        Err(e) => Some(format!("{name} ({e})")),
+    }
+}
+
+/// « Map.pdf · 2,4 Mo », ou « 3 fichiers · 5,1 Mo ».
+pub fn files_label(files: &[std::path::PathBuf]) -> String {
+    let bytes: u64 = files.iter().filter_map(|f| std::fs::metadata(f).ok()).map(|m| m.len()).sum();
+    let size = size_label(bytes as i64);
+    let what = match files {
+        [one] => file_name(one),
+        many => crate::i18n::trf("{} files", &[&many.len()]),
+    };
+    if size.is_empty() { what } else { format!("{what} · {size}") }
+}
+
+/// « 1,2 Mo » / « 340 Ko » ; vide si la taille est inconnue.
 pub fn size_label(bytes: i64) -> String {
     if bytes <= 0 {
         return String::new();
@@ -476,6 +506,25 @@ pub fn web_url(link: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fichiers_deposes() {
+        let _langue = crate::i18n::test_lock();
+        let dir = std::env::temp_dir().join(format!("rcstalk-test-depot-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (a, b) = (dir.join("a.txt"), dir.join("b.txt"));
+        std::fs::write(&a, vec![b'x'; 2048]).unwrap();
+        std::fs::write(&b, vec![b'x'; 1024]).unwrap();
+        assert_eq!(cannot_send(&a), None);
+        assert!(cannot_send(&dir).is_some_and(|e| e.ends_with("folders cannot be sent.")));
+        assert!(cannot_send(&dir.join("absent")).is_some());
+        assert_eq!(files_label(std::slice::from_ref(&a)), "a.txt · 2.0 KB");
+        assert_eq!(files_label(&[a.clone(), b.clone()]), "2 files · 3.0 KB");
+        for f in [&a, &b] {
+            std::fs::remove_file(f).unwrap();
+        }
+        std::fs::remove_dir(&dir).unwrap();
+    }
 
     #[test]
     fn adresses() {

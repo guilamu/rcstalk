@@ -60,7 +60,6 @@
   {"en":"{} (unread)","fr":"{} (non lu)","es":"{} (no leído)"},
   {"en":"Someone is typing…","fr":"Quelqu'un écrit…","es":"Alguien está escribiendo…"},
   {"en":"{} is typing…","fr":"{} écrit…","es":"{} está escribiendo…"},
-  {"en":"Sending failed","fr":"Échec de l'envoi","es":"Error al enviar"},
   {"en":"Sending…","fr":"Envoi…","es":"Enviando…"},
   {"en":"List unavailable: {}","fr":"Liste impossible : {}","es":"Lista no disponible: {}"},
   {"en":"Sign in to your Google account in the window that just opened.","fr":"Connectez-vous à votre compte Google dans la fenêtre qui vient de s'ouvrir.","es":"Inicie sesión en su cuenta de Google en la ventana que se acaba de abrir."},
@@ -204,5 +203,19 @@
   {"en":"You","fr":"Vous","es":"Tú"},
   {"en":"Earlier message","fr":"Message plus ancien","es":"Mensaje anterior"},
   {"en":"New messages","fr":"Nouveaux messages","es":"Mensajes nuevos"},
-  {"en":"Latest messages","fr":"Derniers messages","es":"Últimos mensajes"}
+  {"en":"Latest messages","fr":"Derniers messages","es":"Últimos mensajes"},
+  {"en":"React","fr":"Réagir","es":"Reaccionar"},
+  {"en":"Remove my reaction","fr":"Retirer ma réaction","es":"Quitar mi reacción"},
+  {"en":"Edit","fr":"Modifier","es":"Editar"},
+  {"en":"Cancel reply","fr":"Ne plus répondre à ce message","es":"Dejar de responder a este mensaje"},
+  {"en":"Drop to attach","fr":"Déposer pour joindre","es":"Suelta para adjuntar"},
+  {"en":"Not sent","fr":"Pas envoyé","es":"No enviado"},
+  {"en":"Not sent: {}","fr":"Pas envoyé : {}","es":"No enviado: {}"},
+  {"en":"Not sent: too large.","fr":"Pas envoyé : trop gros.","es":"No enviado: demasiado grande."},
+  {"en":"Not sent: the phone could not send it. Check its connection.","fr":"Pas envoyé : le téléphone n'a pas pu l'envoyer. Vérifiez sa connexion.","es":"No enviado: el teléfono no pudo enviarlo. Comprueba su conexión."},
+  {"en":"Not sent: the phone refused it. Check that Google Messages is its default messaging app.","fr":"Pas envoyé : le téléphone l'a refusé. Vérifiez que Google Messages est son application de SMS par défaut.","es":"No enviado: el teléfono lo rechazó. Comprueba que Mensajes de Google sea su aplicación de SMS predeterminada."},
+  {"en":"The reaction could not be sent: {}","fr":"La réaction n'a pas pu être envoyée : {}","es":"No se pudo enviar la reacción: {}"},
+  {"en":"{}: folders cannot be sent.","fr":"{} : un dossier ne peut pas être envoyé.","es":"{}: no se pueden enviar carpetas."},
+  {"en":"{}: file too large (more than {} MB).","fr":"{} : fichier trop gros (plus de {} Mo).","es":"{}: archivo demasiado grande (más de {} MB)."},
+  {"en":"{} files","fr":"{} fichiers","es":"{} archivos"}
 ]

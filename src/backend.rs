@@ -1,11 +1,11 @@
 //! Côté réseau : session, association, flux d'événements et appels au téléphone.
 //! Tourne dans un fil à part (runtime tokio) et parle à l'interface par `ui::post`.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use gmessages_proto::{
     AccountPairingOptions, BotGuardAttestation, CancelToken, Client, Config, Conversation, Cursor, Error, Event, Folder,
-    GetOrCreateOutcome, LogoutReason, Media, MediaAvailability, OutgoingMessage, PairingError, SendResult, Session,
+    GetOrCreateOutcome, LogoutReason, Media, MediaAvailability, OutgoingMessage, PairingError, ReactionOp, SendResult, Session,
     pair_with_google_account,
 };
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -48,7 +48,11 @@ pub enum Cmd {
     LoadMessages(String),
     /// Page de messages plus anciens, avant le curseur.
     LoadOlder { conv_id: String, cursor: Cursor },
-    Send { conv: Conversation, text: String, busy: Busy },
+    /// Message écrit. `tmp_id` : repère choisi par l'interface, que le téléphone rend avec le
+    /// message enregistré.
+    Send { tmp_id: String, conv: Conversation, text: String, reply_to: Option<String>, busy: Busy },
+    /// Ajouter, changer ou retirer notre réaction à un message.
+    React { conv: Box<Conversation>, msg_id: String, emoji: String, op: ReactionOp },
     MarkRead { conv_id: String, msg_id: String },
     Retry { forget: bool },
     /// Associer le téléphone par le compte Google (Google a retiré le code QR en 2026).
@@ -74,6 +78,8 @@ pub enum Cmd {
     PickAndSend { conv: Box<Conversation>, parent: isize, busy: Busy },
     /// Envoi d'une image collée (RGBA).
     SendImage { conv: Box<Conversation>, width: usize, height: usize, rgba: Vec<u8>, busy: Busy },
+    /// Envoi de fichiers déposés sur la fenêtre.
+    SendFiles { conv: Box<Conversation>, paths: Vec<PathBuf>, busy: Busy },
 }
 
 pub fn spawn(rx: UnboundedReceiver<Cmd>) {
@@ -402,11 +408,13 @@ async fn wait_retry(rx: &mut UnboundedReceiver<Cmd>, delay: Option<std::time::Du
                 Some(Cmd::Pair) => return Some(false),
                 // Pas connecté : dissocier revient à oublier la session.
                 Some(Cmd::Unpair) => return Some(true),
-                Some(Cmd::Send { conv, text, .. }) => {
-                    let id = conv.id.clone();
+                Some(Cmd::Send { tmp_id, .. }) => {
                     ui::post(move |s| {
-                        s.send_failed(&id, text, crate::i18n::tr("Not connected to the phone: message not sent."))
+                        s.send_failed(&tmp_id, crate::i18n::tr("Not connected to the phone: message not sent."), true)
                     });
+                }
+                Some(Cmd::React { conv, .. }) => {
+                    ui::post(move |s| s.chat_error(&conv.id, crate::i18n::tr("Not connected to the phone.")));
                 }
                 Some(Cmd::LoadOlder { conv_id, cursor }) => {
                     ui::post(move |s| {
@@ -423,7 +431,7 @@ async fn wait_retry(rx: &mut UnboundedReceiver<Cmd>, delay: Option<std::time::Du
                 Some(Cmd::OpenMedia { conv_id, .. } | Cmd::CopyImage { conv_id, .. } | Cmd::SaveMedia { conv_id, .. }) => {
                     ui::post(move |s| s.chat_error(&conv_id, crate::i18n::tr("Not connected to the phone.")));
                 }
-                Some(Cmd::PickAndSend { conv, .. } | Cmd::SendImage { conv, .. }) => {
+                Some(Cmd::PickAndSend { conv, .. } | Cmd::SendImage { conv, .. } | Cmd::SendFiles { conv, .. }) => {
                     ui::post(move |s| {
                         s.chat_error(&conv.id, crate::i18n::tr("Not connected to the phone: message not sent."))
                     });
@@ -668,24 +676,51 @@ async fn run(mut rx: UnboundedReceiver<Cmd>) {
 /// Messages demandés à l'ouverture d'une conversation, puis à chaque « Charger plus ».
 const MESSAGES_PAGE: i64 = 50;
 
-type SendQueue = tokio::sync::mpsc::UnboundedSender<(Conversation, String, Busy)>;
+/// Message dans la file d'envoi. `_busy` : une mise à jour attend qu'il soit parti.
+struct Outbound {
+    tmp_id: String,
+    conv: Conversation,
+    text: String,
+    reply_to: Option<String>,
+    _busy: Busy,
+}
+
+type SendQueue = tokio::sync::mpsc::UnboundedSender<Outbound>;
 
 /// Une seule tâche envoie, dans l'ordre où les messages ont été tapés.
 fn spawn_sender(client: Client) -> SendQueue {
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(Conversation, String, Busy)>();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Outbound>();
     let session = generation();
     tokio::spawn(async move {
-        while let Some((conv, text, _busy)) = rx.recv().await {
-            let err = match client.send_message(OutgoingMessage::new(&conv, text.clone())).await {
-                Ok(o) if o.result == SendResult::Accepted => continue,
-                Ok(o) => crate::i18n::trf("Sending refused by the phone ({}).", &[&format!("{:?}", o.result)]),
-                Err(e) => crate::i18n::trf("Sending failed: {}", &[&e]),
+        while let Some(m) = rx.recv().await {
+            let mut msg = OutgoingMessage::new(&m.conv, m.text.clone());
+            msg.reply_to = m.reply_to.clone();
+            msg.tmp_id = Some(m.tmp_id.clone());
+            let failed = match client.send_message(msg).await {
+                Ok(o) if o.result == SendResult::Accepted => None,
+                Ok(o) => Some((refusal(o.result), true)),
+                Err(e) => Some((crate::i18n::trf("Sending failed: {}", &[&e]), false)),
             };
-            let id = conv.id.clone();
-            post_gen(session, move |s| s.send_failed(&id, text, &err));
+            let tmp_id = m.tmp_id.clone();
+            post_gen(session, move |s| match failed {
+                None => s.send_accepted(&tmp_id),
+                Some((error, refused)) => s.send_failed(&tmp_id, &error, refused),
+            });
         }
     });
     tx
+}
+
+/// Message que le téléphone n'a pas pris : la phrase à montrer dessous.
+fn refusal(r: SendResult) -> String {
+    use crate::i18n::{tr, trf};
+    if r.is_transient() {
+        tr("Not sent: the phone could not send it. Check its connection.").into()
+    } else if r == SendResult::Failed {
+        tr("Not sent: the phone refused it. Check that Google Messages is its default messaging app.").into()
+    } else {
+        trf("Sending refused by the phone ({}).", &[&format!("{r:?}")])
+    }
 }
 
 fn handle_event(client: &Client, ev: Event) {
@@ -750,8 +785,16 @@ fn handle_cmd(client: &Client, send_tx: &SendQueue, cmd: Cmd) {
                 });
             });
         }
-        Cmd::Send { conv, text, busy } => {
-            let _ = send_tx.send((conv, text, busy));
+        Cmd::Send { tmp_id, conv, text, reply_to, busy } => {
+            let _ = send_tx.send(Outbound { tmp_id, conv, text, reply_to, _busy: busy });
+        }
+        Cmd::React { conv, msg_id, emoji, op } => {
+            tokio::spawn(async move {
+                if let Err(e) = c.react(&msg_id, &emoji, op, conv.sim_selector()).await {
+                    let msg = crate::i18n::trf("The reaction could not be sent: {}", &[&e]);
+                    post_gen(session, move |s| s.chat_error(&conv.id, &msg));
+                }
+            });
         }
         Cmd::MarkRead { conv_id, msg_id } => {
             tokio::spawn(async move {
@@ -879,6 +922,22 @@ fn handle_cmd(client: &Client, send_tx: &SendQueue, cmd: Cmd) {
                 }
             });
         }
+        Cmd::SendFiles { conv, paths, busy } => {
+            tokio::spawn(async move {
+                let _busy = busy;
+                // L'un après l'autre, dans l'ordre ; un échec n'arrête pas les suivants.
+                let mut failed = Vec::new();
+                for path in &paths {
+                    if let Err(e) = send_path(&c, &conv, path).await {
+                        failed.push(format!("{} ({e})", media::file_name(path)));
+                    }
+                }
+                if !failed.is_empty() {
+                    let msg = crate::i18n::trf("Sending failed: {}", &[&failed.join(", ")]);
+                    ui::post(move |s| s.chat_error(&conv.id, &msg));
+                }
+            });
+        }
         Cmd::Retry { .. } | Cmd::Pair | Cmd::Unpair => {}
     }
 }
@@ -995,13 +1054,17 @@ async fn pick_and_send(c: &Client, conv: &Conversation, parent: isize) -> Result
     .await
     .map_err(|e| e.to_string())?;
     let Some(path) = picked else { return Ok(()) };
-    let len = tokio::fs::metadata(&path).await.map_err(|e| e.to_string())?.len();
+    send_path(c, conv, &path).await
+}
+
+/// Lit un fichier et l'envoie dans la conversation.
+async fn send_path(c: &Client, conv: &Conversation, path: &Path) -> Result<(), String> {
+    let len = tokio::fs::metadata(path).await.map_err(|e| e.to_string())?.len();
     if len > media::SEND_MAX_BYTES {
         return Err(crate::i18n::trf("file too large (more than {} MB).", &[&(media::SEND_MAX_BYTES >> 20)]));
     }
-    let data = tokio::fs::read(&path).await.map_err(|e| e.to_string())?;
-    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("fichier").to_string();
-    send_file(c, conv, data, &name, media::mime_for_path(&path)).await
+    let data = tokio::fs::read(path).await.map_err(|e| e.to_string())?;
+    send_file(c, conv, data, &media::file_name(path), media::mime_for_path(path)).await
 }
 
 /// Chiffre et dépose le fichier, puis l'envoie dans la conversation.

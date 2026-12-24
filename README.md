@@ -2,7 +2,7 @@
 
 **A native, lightweight portable Windows client for your phone's SMS and RCS, in small windows inspired by Google Talk.**
 
-**Current version: v0.1.27** · [Download for Windows](https://github.com/guilamu/rcstalk/releases/latest) (portable .exe)
+**Current version: v0.1.28** · [Download for Windows](https://github.com/guilamu/rcstalk/releases/latest) (portable .exe)
 
 ![RCSTalk: conversation list, a conversation, a separate group window, a new conversation and an alert](captures/rcstalk.png)
 
@@ -43,13 +43,15 @@ and RCS:
   title bar menu).
 - Day separators and message times, sender names in groups, and selectable text.
   Older messages load on demand.
-- **Reactions** and **quoted replies** are shown (a click on the quote goes to the original message).
-  You cannot send them from RCSTalk yet.
+- **Reactions** and **quoted replies**: right-click a message to react or reply to it (RCS
+  conversations only). A click on a quote goes to the original message.
+- Messages can have **several lines** (Shift+Enter). They show up as soon as you send them, and one that
+  could not be sent says why, with "Retry" and "Edit" under it.
 - Reading further up? New messages do not move the view: a "↓" button takes you back down, with a dot
   when something new has arrived.
 - **Images** are shown as thumbnails. **Files** can be opened or saved. **Links** are
-  clickable. You can **send files** with the paper clip or paste an image with Ctrl+V
-  (a preview asks you to confirm before it is sent).
+  clickable. You can **send files** with the paper clip, drop them on the conversation, or
+  paste an image with Ctrl+V (you confirm before anything dropped or pasted is sent).
 - **Right-click menus**: copy the selected part of a message, the whole message or its links,
   search the web for the selection, or forward the message (you pick the conversation, the text
   waits in its reply box). Images can be copied. In the list: mark as read, copy the number.
@@ -143,6 +145,24 @@ rcstalk --demo [--dark] [--no-taskbar] [--shots <folder>]
 ```
 
 ## Changelog
+
+### 0.1.28 (2026-12-24)
+
+**Added**
+
+- Messages on several lines: Shift+Enter starts a new line, Enter still sends. The reply box grows
+  with the text, up to six lines. Pasted and forwarded texts keep their lines.
+- Reply to a message, with its quote, from its right-click menu. Escape or the cross gives up.
+- React to a message with 👍 ❤️ 😂 😮 😥 😠 or 👎 from the same menu, change your reaction or remove it.
+  Replies and reactions are offered in RCS conversations only.
+- Drop files on a conversation to send them. "Send" and "Cancel" wait for your answer first.
+
+**Changed**
+
+- A message you send appears at once, marked "Sending…", instead of when the phone sends it back.
+- A message that could not be sent stays in the conversation with the reason, "Retry" and "Edit".
+  Until now its text went back to the reply box.
+- The "Update" button is smaller: it filled the whole height of its line.
 
 ### 0.1.27 (2026-12-24)
 

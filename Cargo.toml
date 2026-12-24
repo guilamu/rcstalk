@@ -1,6 +1,6 @@
 [package]
 name = "rcstalk"
-version = "0.1.27"
+version = "0.1.28"
 edition = "2024"
 license = "AGPL-3.0-only"
 default-run = "rcstalk"
@@ -13,7 +13,9 @@ gmessages-proto = { path = "vendor/gmessages-proto" }
 # Rendu logiciel seul : le moteur OpenGL (femtovg) chargeait le pilote graphique, environ
 # 70 Mo de mémoire pour de petites fenêtres (mesuré le 18/12/2026 : 102 Mo -> 34 Mo).
 # Pas d'icône système de Slint : celle de tray-icon sert.
-slint = { version = "1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "accessibility", "raw-window-handle-06"] }
+# unstable-winit-030 : fichiers glissés depuis Windows, que Slint ne transmet pas encore
+# (`watch_drops` dans ui.rs). Interface de Slint susceptible de changer à une mise à jour.
+slint = { version = "1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "accessibility", "raw-window-handle-06", "unstable-winit-030"] }
 tokio = { version = "1", features = ["rt", "macros", "sync", "time", "process", "fs"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 dirs = "6"

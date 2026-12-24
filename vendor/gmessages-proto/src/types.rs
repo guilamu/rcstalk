@@ -1441,6 +1441,11 @@ impl OutgoingMessage {
             ..Default::default()
         }
     }
+    /// A fresh id for [`OutgoingMessage::tmp_id`], to recognise the message when it comes back
+    /// ([`Message::tmp_id`]). Added by RCSTalk.
+    pub fn fresh_tmp_id() -> String {
+        uuid::Uuid::new_v4().to_string()
+    }
     /// Adds a file.
     pub fn with_media(mut self, media: Media) -> Self {
         self.media.push(media);

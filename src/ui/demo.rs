@@ -9,7 +9,9 @@
 use std::path::{Path, PathBuf};
 
 use chrono::{Days, NaiveTime};
-use gmessages_proto::{Dimensions, MediaFormat, MessagePart, MessageStatus, Participant, PartContent, Preview, ReactionGroup};
+use gmessages_proto::{
+    ConversationType, Dimensions, MediaFormat, MessagePart, MessageStatus, Participant, PartContent, Preview, ReactionGroup,
+};
 use slint::LogicalSize;
 use tokio::sync::mpsc::UnboundedReceiver;
 
@@ -49,9 +51,11 @@ pub fn spawn(mut rx: UnboundedReceiver<Cmd>) {
                     }
                 }
                 Cmd::LoadContacts => post(|s| s.add_contacts(contacts(), true)),
-                Cmd::Send { conv, text, .. } => {
+                // Message qui ne part pas : pas de réponse.
+                Cmd::Send { ref tmp_id, .. } if tmp_id == "demo" => {}
+                Cmd::Send { tmp_id, conv, text, reply_to, .. } => {
                     let m = msg(&conv.id, &format!("sent-{}", Timestamp::now().as_micros()), ME, 0, 0, Some(&text), None);
-                    let m = Message { timestamp: Timestamp::now(), ..m };
+                    let m = Message { timestamp: Timestamp::now(), tmp_id: Some(tmp_id), reply_to, ..m };
                     post(move |s| s.message_upserted(m, false));
                 }
                 _ => {}
@@ -108,7 +112,33 @@ pub fn start(shots: Option<PathBuf>, video: Option<PathBuf>) {
             let m = Message { timestamp: Timestamp::now(), ..m };
             s.message_upserted(m, false);
         }),
-        Box::new(|s, d| shot(s.main.window(), d, "reading-earlier")),
+        // Réponse sur plusieurs lignes, fichiers déposés, message pas parti, dépôt en cours.
+        Box::new(|s, d| {
+            shot(s.main.window(), d, "reading-earlier");
+            s.start_reply("mom", "m3");
+            s.main.set_chat_draft("Of course!\nI'll bring dessert, and the photos\nfrom last summer".into());
+        }),
+        Box::new(|s, d| {
+            shot(s.main.window(), d, "writing");
+            s.cancel_reply("mom");
+            s.main.set_chat_draft("".into());
+            s.send_as("demo".into(), conv("mom", "Mom", Timestamp::now(), "", true, false, &[("mom-p", "Mom")]), "I'll be there at noon".into(), None);
+            s.send_failed("demo", crate::i18n::tr("Not sent: the phone could not send it. Check its connection."), true);
+            if let Some(chat) = s.chats.get_mut("mom") {
+                chat.set_pending_view(&s.main, Some((None, "Itinerary.pdf · 1.2 MB".into())));
+            }
+        }),
+        Box::new(|s, d| {
+            shot(s.main.window(), d, "not-sent");
+            if let Some(chat) = s.chats.get_mut("mom") {
+                chat.set_pending_view(&s.main, None);
+                chat.set_drop_hint(&s.main, true);
+            }
+        }),
+        Box::new(|s, d| {
+            shot(s.main.window(), d, "drop");
+            s.outbox.clear();
+        }),
         Box::new(|s, _| {
             s.main.set_view("list".into());
             s.open_chat("dental");
@@ -203,9 +233,9 @@ fn start_video(dir: PathBuf) {
                 let rgba = img.into_raw();
                 let preview = crate::media::preview(w, h, &rgba);
                 if let Some(chat) = s.chats.get_mut("emma") {
-                    chat.pending = Some((w, h, rgba));
+                    chat.pending = Some(Pending::Image(w, h, rgba));
                     let label = crate::i18n::trf("Pasted image · {} × {}", &[&w, &h]);
-                    chat.set_pending_view(&s.main, Some((preview, label)));
+                    chat.set_pending_view(&s.main, Some((Some(preview), label)));
                 }
             }
         }),
@@ -300,6 +330,7 @@ fn conv(id: &str, name: &str, last: Timestamp, preview: &str, from_me: bool, unr
         unread,
         is_group: others.len() > 1,
         our_participant_id: ME.into(),
+        kind: ConversationType::Rcs,
         status: gmessages_proto::ConversationStatus::Active,
         other_participant_ids: others.iter().map(|(i, _)| i.to_string()).collect(),
         participants,

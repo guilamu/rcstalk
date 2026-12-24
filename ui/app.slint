@@ -48,8 +48,16 @@ export struct MsgItem {
     quote-author: string,
     quote: string,
     quote-loaded: bool,
-    // Réactions : « 👍 2  ❤️ ».
+    // Réactions : « 👍 2  ❤️ », et la nôtre s'il y en a une.
     reactions: string,
+    my-reaction: string,
+    // On peut y répondre et y réagir (RCS, message arrivé chez le destinataire ou chez nous).
+    can-answer: bool,
+    // Message pas parti : pourquoi ("" : tout va bien), s'il peut être renvoyé, et s'il n'existe
+    // que dans RCSTalk (il peut alors revenir dans le champ).
+    failure: string,
+    can-retry: bool,
+    unsent: bool,
     ours: bool,
     notice: bool,
     meta: string,
@@ -499,6 +507,165 @@ component SearchField inherits Rectangle {
     }
 }
 
+// Champ d'écriture d'un message : il grandit avec le texte, jusqu'à six lignes, puis défile.
+// Entrée envoie, Maj+Entrée va à la ligne.
+component Composer inherits Rectangle {
+    in-out property <string> text <=> input.text;
+    in property <string> placeholder-text;
+    in property <bool> enabled: true;
+    callback accepted();
+
+    // Montre le texte à partir de cette hauteur, sans vide sous la dernière ligne.
+    function scroll-to(y: length) {
+        input.shift = max(zone.height - input.height, min(0px, y));
+    }
+
+    min-width: 96px;
+    horizontal-stretch: 1;
+    height: max(32px, zone.height + 12px);
+    border-radius: 4px;
+    background: Palette.control-background;
+    border-width: 1px;
+    border-color: Palette.border;
+    opacity: root.enabled ? 1.0 : 0.6;
+    forward-focus: input;
+    accessible-role: text-input;
+    accessible-enabled: root.enabled;
+    accessible-value <=> root.text;
+    accessible-placeholder-text: root.placeholder-text;
+    accessible-action-set-value(v) => { root.text = v; }
+
+    // Menu du clic droit sur tout le champ, comme dans la recherche de la liste.
+    ContextMenuArea {
+        enabled: root.enabled;
+        Menu {
+            MenuItem {
+                title: @tr("Undo");
+                activated => { input.undo(); }
+            }
+            MenuItem {
+                title: @tr("Redo");
+                activated => { input.redo(); }
+            }
+            MenuSeparator { }
+            MenuItem {
+                title: @tr("Cut");
+                enabled: input.has-selection;
+                activated => { input.cut(); }
+            }
+            MenuItem {
+                title: @tr("Copy");
+                enabled: input.has-selection;
+                activated => { input.copy(); }
+            }
+            MenuItem {
+                title: @tr("Paste");
+                activated => { input.paste(); }
+            }
+            MenuItem {
+                title: @tr("Select All");
+                enabled: root.text != "";
+                activated => { input.select-all(); }
+            }
+        }
+        // Les marges du champ prennent le focus aussi ; la molette fait défiler un long texte.
+        TouchArea {
+            enabled: root.enabled;
+            mouse-cursor: MouseCursor.text;
+            clicked => { input.focus(); }
+            scroll-event(e) => {
+                if input.height <= zone.height {
+                    return reject;
+                }
+                root.scroll-to(input.shift + e.delta-y);
+                accept
+            }
+        }
+        zone := Rectangle {
+            x: 12px;
+            y: (parent.height - self.height) / 2;
+            width: parent.width - 24px;
+            // Six lignes de 14 px.
+            height: min(114px, input.preferred-height);
+            clip: true;
+            Text {
+                width: 100%;
+                height: 100%;
+                text: root.text == "" && input.preedit-text == "" ? root.placeholder-text : "";
+                font-size: 14px;
+                color: Theme.muted;
+                vertical-alignment: center;
+                overflow: elide;
+                accessible-role: none;
+            }
+            input := TextInput {
+                // Texte plus haut que le champ : il défile pour garder le curseur visible.
+                property <length> shift;
+                x: 0;
+                y: min(0px, max(zone.height - self.height, self.shift));
+                width: zone.width;
+                height: max(zone.height, self.preferred-height);
+                enabled: root.enabled;
+                single-line: false;
+                wrap: word-wrap;
+                font-size: 14px;
+                color: Palette.foreground;
+                selection-background-color: Palette.selection-background;
+                selection-foreground-color: Palette.selection-foreground;
+                accessible-role: none;
+                cursor-position-changed(p) => {
+                    if p.y + self.shift < 0px {
+                        self.shift = -p.y;
+                    } else if p.y + 19px + self.shift > zone.height {
+                        self.shift = zone.height - p.y - 19px;
+                    }
+                }
+                key-pressed(e) => {
+                    if e.text == Key.Return && !e.modifiers.shift {
+                        root.accepted();
+                        return accept;
+                    }
+                    reject
+                }
+            }
+        }
+    }
+    // Trait bleu sous le champ actif, comme les autres champs.
+    if input.has-focus: Rectangle {
+        x: 4px;
+        y: parent.height - self.height;
+        width: parent.width - 8px;
+        height: 2px;
+        border-radius: 1px;
+        background: Palette.accent-background;
+    }
+}
+
+// Action écrite sous une bulle, comme un lien.
+component LinkButton inherits Rectangle {
+    in property <string> text;
+    callback clicked();
+    width: label.preferred-width;
+    height: 18px;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { root.clicked(); }
+    label := Text {
+        x: 0;
+        width: parent.width;
+        height: parent.height;
+        text: root.text;
+        font-size: 12px;
+        font-weight: 600;
+        color: touch.has-hover ? Palette.foreground : Palette.accent-background;
+        vertical-alignment: center;
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
 component HeaderTitle inherits Text {
     font-size: 14px;
     font-weight: 600;
@@ -667,10 +834,32 @@ component TextMenu inherits Rectangle {
     callback copy-link();
     callback web-search();
     callback forward();
+    // Répondre et réagir (RCS). Réagir avec sa réaction actuelle la retire.
+    in property <bool> can-answer;
+    in property <string> my-reaction;
+    callback reply();
+    callback react(string);
     ContextMenuArea {
         width: 100%;
         height: 100%;
         Menu {
+            if root.can-answer: MenuItem {
+                title: @tr("Reply");
+                activated => { root.reply(); }
+            }
+            if root.can-answer: Menu {
+                title: @tr("React");
+                for e in ["👍", "❤️", "😂", "😮", "😥", "😠", "👎"]: MenuItem {
+                    title: e;
+                    activated => { root.react(e); }
+                }
+                if root.my-reaction != "": MenuSeparator { }
+                if root.my-reaction != "": MenuItem {
+                    title: @tr("Remove my reaction");
+                    activated => { root.react(root.my-reaction); }
+                }
+            }
+            if root.can-answer: MenuSeparator { }
             MenuItem {
                 title: @tr("Copy");
                 enabled: root.has-selection;
@@ -706,10 +895,32 @@ component MediaMenu inherits Rectangle {
     callback open();
     callback copy-image();
     callback save();
+    // Répondre et réagir (RCS). Réagir avec sa réaction actuelle la retire.
+    in property <bool> can-answer;
+    in property <string> my-reaction;
+    callback reply();
+    callback react(string);
     ContextMenuArea {
         width: 100%;
         height: 100%;
         Menu {
+            if root.can-answer: MenuItem {
+                title: @tr("Reply");
+                activated => { root.reply(); }
+            }
+            if root.can-answer: Menu {
+                title: @tr("React");
+                for e in ["👍", "❤️", "😂", "😮", "😥", "😠", "👎"]: MenuItem {
+                    title: e;
+                    activated => { root.react(e); }
+                }
+                if root.my-reaction != "": MenuSeparator { }
+                if root.my-reaction != "": MenuItem {
+                    title: @tr("Remove my reaction");
+                    activated => { root.react(root.my-reaction); }
+                }
+            }
+            if root.can-answer: MenuSeparator { }
             MenuItem {
                 title: @tr("Open");
                 enabled: root.can-open;
@@ -814,8 +1025,25 @@ component ChatPane inherits Rectangle {
     in property <bool> has-pending;
     in property <image> pending-image;
     in property <string> pending-label;
+    // Des fichiers déposés, plutôt qu'une image collée : icône au lieu de l'aperçu.
+    in property <bool> pending-file;
+    // Fichiers tenus au-dessus de la fenêtre.
+    in property <bool> drop-hint;
+    // Message auquel on répond ("" : aucun), son auteur et le début de son texte.
+    in property <string> reply-id;
+    in property <string> reply-author;
+    in property <string> reply-text;
+    // Rust l'incrémente pour rendre le champ actif.
+    in property <int> focus-tick;
 
     callback send(string);
+    // Choisi dans le menu d'un message.
+    callback reply(string);
+    callback cancel-reply();
+    callback react(string, string);
+    // Message pas parti : le renvoyer, ou remettre son texte dans le champ.
+    callback retry(string);
+    callback edit(string);
     callback back();
     callback detach();
     callback load-older();
@@ -917,6 +1145,12 @@ component ChatPane inherits Rectangle {
 
     changed older-tick => {
         root.move-to(root.gap-to-end - lv.content-height);
+    }
+
+    changed focus-tick => {
+        if !root.read-only {
+            input.focus();
+        }
     }
 
     VerticalLayout {
@@ -1154,6 +1388,10 @@ component ChatPane inherits Rectangle {
                                     height: parent.height;
                                     can-open: p.can-open;
                                     is-image: true;
+                                    can-answer: m.can-answer;
+                                    my-reaction: m.my-reaction;
+                                    reply => { root.reply(m.id); }
+                                    react(e) => { root.react(m.id, e); }
                                     open => { root.open-media(p.key); }
                                     copy-image => { root.copy-image(p.key); }
                                     save => { root.save-media(p.key); }
@@ -1238,6 +1476,10 @@ component ChatPane inherits Rectangle {
                                     width: parent.width;
                                     height: parent.height;
                                     can-open: p.can-open;
+                                    can-answer: m.can-answer;
+                                    my-reaction: m.my-reaction;
+                                    reply => { root.reply(m.id); }
+                                    react(e) => { root.react(m.id, e); }
                                     open => { root.open-media(p.key); }
                                     save => { root.save-media(p.key); }
                                 }
@@ -1315,6 +1557,10 @@ component ChatPane inherits Rectangle {
                                         has-selection: st.has-selection;
                                         link: m.link;
                                         many-links: m.many-links;
+                                        can-answer: m.can-answer;
+                                        my-reaction: m.my-reaction;
+                                        reply => { root.reply(m.id); }
+                                        react(e) => { root.react(m.id, e); }
                                         copy-selection => { st.copy(); }
                                         copy-all => { root.copy-code(m.text); }
                                         copy-link => { root.copy-code(m.link); }
@@ -1357,7 +1603,38 @@ component ChatPane inherits Rectangle {
                                 }
                             }
                         }
-                        // Sous la bulle : « Envoi… », échec, ou auteur dans un groupe.
+                        // Message pas parti : pourquoi, et que faire. Le texte est hors mise en
+                        // page, pour la même raison que celui des bulles.
+                        if m.failure != "": HorizontalLayout {
+                            alignment: end;
+                            Rectangle {
+                                width: min(why.preferred-width, lv.visible-width * 0.8);
+                                height: why.preferred-height;
+                                why := Text {
+                                    x: 0;
+                                    y: 0;
+                                    width: parent.width;
+                                    text: m.failure;
+                                    font-size: 12px;
+                                    color: Theme.error;
+                                    wrap: word-wrap;
+                                    horizontal-alignment: right;
+                                }
+                            }
+                        }
+                        if m.can-retry: HorizontalLayout {
+                            alignment: end;
+                            spacing: 14px;
+                            if m.unsent: LinkButton {
+                                text: @tr("Edit");
+                                clicked => { root.edit(m.id); }
+                            }
+                            LinkButton {
+                                text: @tr("Retry");
+                                clicked => { root.retry(m.id); }
+                            }
+                        }
+                        // Sous la bulle : « Envoi… », ou auteur dans un groupe.
                         if m.meta != "" || (m.time != "" && m.time-below): HorizontalLayout {
                             alignment: m.ours ? end : start;
                             spacing: 6px;
@@ -1406,6 +1683,30 @@ component ChatPane inherits Rectangle {
                 background: Palette.accent-background;
             }
         }
+        // Fichiers tenus au-dessus de la fenêtre.
+        if root.drop-hint: Rectangle {
+            width: 100%;
+            height: 100%;
+            background: Palette.background.with-alpha(0.88);
+            Rectangle {
+                x: 8px;
+                y: 8px;
+                width: parent.width - 16px;
+                height: parent.height - 16px;
+                border-radius: 8px;
+                border-width: 2px;
+                border-color: Palette.accent-background;
+                Text {
+                    width: 100%;
+                    height: 100%;
+                    text: @tr("Drop to attach");
+                    font-size: 16px;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
         }
         if root.error != "": HorizontalLayout {
             padding-left: 10px;
@@ -1451,13 +1752,21 @@ component ChatPane inherits Rectangle {
                     border-radius: 4px;
                     clip: true;
                     background: Palette.alternate-background;
-                    Image {
+                    if !root.pending-file: Image {
                         source: root.pending-image;
                         width: parent.width;
                         height: parent.height;
                         image-fit: contain;
                         accessible-role: image;
                         accessible-label: root.pending-label;
+                    }
+                    if root.pending-file: Image {
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        width: 24px;
+                        height: 24px;
+                        source: @image-url("icons/file.svg");
+                        colorize: Palette.alternate-foreground;
                     }
                 }
                 VerticalLayout {
@@ -1487,14 +1796,40 @@ component ChatPane inherits Rectangle {
             }
         }
         Separator { }
+        // Réponse : le message cité, qu'un clic montre ; la croix ou Échap y renonce.
+        if root.reply-id != "": HorizontalLayout {
+            padding-left: 8px;
+            padding-right: 8px;
+            padding-top: 8px;
+            spacing: 6px;
+            Quote {
+                horizontal-stretch: 1;
+                author: root.reply-author;
+                text: root.reply-text;
+                loaded: true;
+                clicked => { root.show-message(root.reply-id); }
+            }
+            VerticalLayout {
+                alignment: center;
+                IconButton {
+                    icon: @image-url("icons/close.svg");
+                    label: @tr("Cancel reply");
+                    clicked => { root.cancel-reply(); }
+                }
+            }
+        }
         HorizontalLayout {
             padding: 8px;
             spacing: 6px;
-            IconButton {
-                icon: @image-url("icons/attach.svg");
-                label: @tr("Attach a file");
-                enabled: !root.read-only;
-                clicked => { root.attach(); }
+            // Les boutons restent en bas quand le champ grandit.
+            VerticalLayout {
+                alignment: end;
+                IconButton {
+                    icon: @image-url("icons/attach.svg");
+                    label: @tr("Attach a file");
+                    enabled: !root.read-only;
+                    clicked => { root.attach(); }
+                }
             }
             // Ctrl+V d'une image : aperçu à confirmer ; sinon le collage normal du texte.
             FocusScope {
@@ -1506,6 +1841,10 @@ component ChatPane inherits Rectangle {
                         root.open-search();
                         return accept;
                     }
+                    if e.text == Key.Escape && root.reply-id != "" {
+                        root.cancel-reply();
+                        return accept;
+                    }
                     if !root.read-only && e.modifiers.control && (e.text == "v" || e.text == "V") {
                         if root.paste-image() {
                             return accept;
@@ -1514,24 +1853,27 @@ component ChatPane inherits Rectangle {
                     reject
                 }
                 HorizontalLayout {
-                input := LineEdit {
-                    enabled: !root.read-only;
-                    placeholder-text: root.read-only ? @tr("Cannot reply") : @tr("Message");
-                    text <=> root.draft;
-                    accepted(t) => { root.send(t); }
-                    init => {
-                        if !root.read-only {
-                            self.focus();
+                    input := Composer {
+                        enabled: !root.read-only;
+                        placeholder-text: root.read-only ? @tr("Cannot reply") : @tr("Message");
+                        text <=> root.draft;
+                        accepted => { root.send(root.draft); }
+                        init => {
+                            if !root.read-only {
+                                self.focus();
+                            }
                         }
                     }
                 }
-                }
             }
-            IconButton {
-                icon: @image-url("icons/send.svg");
-                label: @tr("Send");
-                enabled: !root.read-only && root.draft != "";
-                clicked => { root.send(root.draft); }
+            VerticalLayout {
+                alignment: end;
+                IconButton {
+                    icon: @image-url("icons/send.svg");
+                    label: @tr("Send");
+                    enabled: !root.read-only && root.draft != "";
+                    clicked => { root.send(root.draft); }
+                }
             }
         }
     }
@@ -1781,6 +2123,34 @@ component SettingsPane inherits Rectangle {
     }
 }
 
+// Bouton plein pour une ligne de 36 px : 6 px de marge au-dessus et au-dessous (le Button fluent
+// fait 32 px et la remplit).
+component SmallButton inherits Rectangle {
+    in property <string> text;
+    callback clicked();
+    width: label.preferred-width + 20px;
+    height: 24px;
+    border-radius: 4px;
+    background: touch.pressed ? Palette.accent-background.with-alpha(0.8)
+        : touch.has-hover ? Palette.accent-background.with-alpha(0.9)
+        : Palette.accent-background;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { root.clicked(); }
+    label := Text {
+        width: parent.width;
+        height: parent.height;
+        text: root.text;
+        font-size: 12px;
+        color: Palette.accent-foreground;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    touch := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
 // Nouvelle version : le bouton l'installe, un clic sur le texte ouvre sa page, la croix cache
 // la ligne jusqu'à la suivante.
 component UpdateBar inherits Rectangle {
@@ -1822,12 +2192,14 @@ component UpdateBar inherits Rectangle {
                 clicked => { root.open(); }
             }
         }
-        if root.step != "downloading": Button {
-            text: root.step == "ready" ? @tr("Restart")
-                : root.step == "failed" ? @tr("Download")
-                : @tr("Update");
-            primary: true;
-            clicked => { root.install(); }
+        if root.step != "downloading": VerticalLayout {
+            alignment: center;
+            SmallButton {
+                text: root.step == "ready" ? @tr("Restart")
+                    : root.step == "failed" ? @tr("Download")
+                    : @tr("Update");
+                clicked => { root.install(); }
+            }
         }
         if root.step == "offered" || root.step == "failed": IconButton {
             icon: @image-url("icons/close.svg");
@@ -1935,6 +2307,12 @@ export component MainWindow inherits Window {
     in property <bool> chat-has-pending;
     in property <image> chat-pending-image;
     in property <string> chat-pending-label;
+    in property <bool> chat-pending-file;
+    in property <bool> chat-drop-hint;
+    in property <string> chat-reply-id;
+    in property <string> chat-reply-author;
+    in property <string> chat-reply-text;
+    in property <int> chat-focus-tick;
 
     // Nouvelle conversation.
     in-out property <string> new-query;
@@ -1948,6 +2326,11 @@ export component MainWindow inherits Window {
     callback retry(bool);
     callback pair();
     callback chat-send(string);
+    callback chat-reply(string);
+    callback chat-cancel-reply();
+    callback chat-react(string, string);
+    callback chat-retry(string);
+    callback chat-edit(string);
     callback chat-back();
     callback chat-detach();
     callback chat-load-older();
@@ -2159,6 +2542,17 @@ export component MainWindow inherits Window {
             has-pending: root.chat-has-pending;
             pending-image: root.chat-pending-image;
             pending-label: root.chat-pending-label;
+            pending-file: root.chat-pending-file;
+            drop-hint: root.chat-drop-hint;
+            reply-id: root.chat-reply-id;
+            reply-author: root.chat-reply-author;
+            reply-text: root.chat-reply-text;
+            focus-tick: root.chat-focus-tick;
+            reply(id) => { root.chat-reply(id); }
+            cancel-reply => { root.chat-cancel-reply(); }
+            react(id, e) => { root.chat-react(id, e); }
+            retry(id) => { root.chat-retry(id); }
+            edit(id) => { root.chat-edit(id); }
             send-pending => { root.chat-send-pending(); }
             cancel-pending => { root.chat-cancel-pending(); }
             searching <=> root.chat-searching;
@@ -2284,12 +2678,23 @@ export component ChatWindow inherits Window {
     in property <bool> has-pending;
     in property <image> pending-image;
     in property <string> pending-label;
+    in property <bool> pending-file;
+    in property <bool> drop-hint;
+    in property <string> reply-id;
+    in property <string> reply-author;
+    in property <string> reply-text;
+    in property <int> focus-tick;
     in-out property <bool> searching;
     in-out property <string> search-text;
     in property <string> search-status;
     in property <bool> search-can-older;
 
     callback send(string);
+    callback reply(string);
+    callback cancel-reply();
+    callback react(string, string);
+    callback retry(string);
+    callback edit(string);
     callback load-older();
     callback open-link(string);
     callback open-media(string);
@@ -2356,6 +2761,17 @@ export component ChatWindow inherits Window {
         has-pending: root.has-pending;
         pending-image: root.pending-image;
         pending-label: root.pending-label;
+        pending-file: root.pending-file;
+        drop-hint: root.drop-hint;
+        reply-id: root.reply-id;
+        reply-author: root.reply-author;
+        reply-text: root.reply-text;
+        focus-tick: root.focus-tick;
+        reply(id) => { root.reply(id); }
+        cancel-reply => { root.cancel-reply(); }
+        react(id, e) => { root.react(id, e); }
+        retry(id) => { root.retry(id); }
+        edit(id) => { root.edit(id); }
         send-pending => { root.send-pending(); }
         cancel-pending => { root.cancel-pending(); }
         searching <=> root.searching;
