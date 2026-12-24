@@ -148,8 +148,11 @@ global Theme {
     out property <color> pressed: Palette.foreground.with-alpha(0.04);
 }
 
+// L'étirement d'une colonne est la somme de ceux de son contenu : sans ce 0, un bandeau qui a un
+// trait (AskBar, NoteBar) prend la moitié de la place de la liste.
 component Separator inherits Rectangle {
     height: 1px;
+    vertical-stretch: 0;
     background: Palette.border;
 }
 

@@ -2,7 +2,7 @@
 
 **A native, lightweight portable Windows client for your phone's SMS and RCS, in small windows inspired by Google Talk.**
 
-**Current version: v0.1.33** · [Download for Windows](https://github.com/guilamu/rcstalk/releases/latest) (portable .exe)
+**Current version: v0.1.34** · [Download for Windows](https://github.com/guilamu/rcstalk/releases/latest) (portable .exe)
 
 ![RCSTalk: conversation list, a conversation, a separate group window, a new conversation and an alert](captures/rcstalk.png)
 
@@ -153,6 +153,14 @@ rcstalk --demo [--dark] [--no-taskbar] [--shots <folder>]
 ```
 
 ## Changelog
+
+### 0.1.34 (2026-12-24)
+
+**Fixed**
+
+- The confirmation shown before deleting or blocking a conversation filled half of the window, with stretched
+  buttons. It now takes only the height it needs, and so do the question before deleting a message and the
+  line shown after archiving.
 
 ### 0.1.33 (2026-12-24)
 
