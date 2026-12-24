@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use chrono::{Local, TimeZone};
 use gmessages_proto::{
-    Contact, Conversation, ConversationType, Cursor, Dimensions, Folder, Media, MediaAvailability, Message, MessagePart,
+    Contact, Conversation, ConversationOp, ConversationStatus, ConversationType, Cursor, Dimensions, Folder, Media, MediaAvailability, Message, MessagePart,
     MessageStatus, OutgoingMessage, PartContent, ReactionOp, Timestamp,
 };
 use slint::{ComponentHandle, Image, Model, ModelRc, PhysicalPosition, PhysicalSize, VecModel};
@@ -358,6 +358,15 @@ impl Chat {
             }
         }
     }
+    /// Retire « Supprimer ce message ? ». Faux : la question n'était pas posée.
+    fn stop_deleting(&self, main: &MainWindow) -> bool {
+        match &self.view {
+            View::Window(w) if !w.get_deleting().is_empty() => w.set_deleting("".into()),
+            View::Main if !main.get_chat_deleting().is_empty() => main.set_chat_deleting("".into()),
+            _ => return false,
+        }
+        true
+    }
     fn searching(&self, main: &MainWindow) -> bool {
         match &self.view {
             View::Window(w) => w.get_searching(),
@@ -652,6 +661,12 @@ pub struct State {
     link: String,
     /// Autre information en bas de la liste (chargement…), quand la connexion va bien.
     footer: String,
+    /// Question posée en bas de la liste, avant de supprimer ou de bloquer une conversation.
+    ask: Option<(Conversation, ConversationOp)>,
+    /// Conversation archivée à l'instant, que « Annuler » remet dans la liste.
+    undo: Option<Conversation>,
+    /// Fin d'affichage du résultat, en bas de la liste.
+    note_timer: slint::Timer,
     /// Conversation affichée dans la fenêtre principale.
     inline: Option<String>,
     /// Brouillons des conversations quittées par « Retour ».
@@ -756,6 +771,20 @@ pub fn init(main: &MainWindow, cmd: UnboundedSender<Cmd>, settings: Settings, up
             with(|s| s.toggle_mute(&id));
         });
     });
+    main.on_tidy(|id, op| {
+        slint::Timer::single_shot(Duration::ZERO, move || {
+            with(|s| s.tidy_chosen(&id, &op));
+        });
+    });
+    main.on_ask_answered(|yes| {
+        with(|s| s.tidy_answered(yes));
+    });
+    main.on_undo_tidy(|| {
+        with(|s| s.undo_tidy());
+    });
+    main.on_close_note(|| {
+        with(|s| s.hide_note());
+    });
     main.global::<Takeover>().on_use_here(|| {
         with(|s| s.use_here());
     });
@@ -795,6 +824,7 @@ pub fn init(main: &MainWindow, cmd: UnboundedSender<Cmd>, settings: Settings, up
     main.on_chat_react(|id, e| later_inline(move |s, c| s.react(c, id.as_str(), e.as_str())));
     main.on_chat_retry(|id| later_inline(move |s, c| s.retry(c, id.as_str())));
     main.on_chat_edit(|id| later_inline(move |s, c| s.edit_unsent(c, id.as_str())));
+    main.on_chat_delete_message(|id| later_inline(move |s, c| s.delete_message(c, id.as_str())));
     watch_window(main.window(), None);
     main.on_chat_send(|text| {
         let text = clean_text(&text);
@@ -1010,6 +1040,9 @@ pub fn init(main: &MainWindow, cmd: UnboundedSender<Cmd>, settings: Settings, up
             outbox: Vec::new(),
             link: String::new(),
             footer: String::new(),
+            ask: None,
+            undo: None,
+            note_timer: slint::Timer::default(),
             inline: None,
             drafts: HashMap::new(),
             contacts: None,
@@ -1286,6 +1319,8 @@ impl State {
         }
         self.chats.clear();
         self.outbox.clear();
+        self.tidy_answered(false);
+        self.hide_note();
         self.inline = None;
         self.drafts.clear();
         // Les conversations du nouveau téléphone n'ont pas les mêmes identifiants.
@@ -1371,6 +1406,8 @@ impl State {
             match self.convs.iter_mut().find(|x| x.id == c.id) {
                 Some(x) if live.contains(&c.id) && x.last_activity.as_micros() >= c.last_activity.as_micros() => {}
                 Some(x) => *x = c,
+                // Rangée depuis la demande de cette page : elle n'est plus dans la liste.
+                None if live.contains(&c.id) => {}
                 None => self.convs.push(c),
             }
         }
@@ -1452,6 +1489,7 @@ impl State {
                 },
                 // Pas le nom d'un expéditeur (« MAIF ») ni l'adresse d'une entreprise.
                 number: c.other_number().filter(|n| looks_like_number(n)).unwrap_or_default().into(),
+                can_block: c.other_number().is_some(),
             })
             .collect();
         sync_rows(&self.conv_model, items);
@@ -1643,6 +1681,8 @@ impl State {
         w.on_retry(move |m| later_in(&id, move |s, c| s.retry(c, m.as_str())));
         let id = conv.id.clone();
         w.on_edit(move |m| later_in(&id, move |s, c| s.edit_unsent(c, m.as_str())));
+        let id = conv.id.clone();
+        w.on_delete_message(move |m| later_in(&id, move |s, c| s.delete_message(c, m.as_str())));
         watch_window(w.window(), Some(conv.id.clone()));
         let conv_id = conv.id.clone();
         w.on_send(move |text| {
@@ -1766,6 +1806,7 @@ impl State {
 
     fn open_inline(&mut self, conv: Conversation) {
         self.close_inline();
+        self.tidy_answered(false);
         let model = Rc::new(VecModel::default());
         let m = &self.main;
         m.set_chat_messages(ModelRc::from(model.clone()));
@@ -1786,6 +1827,7 @@ impl State {
         m.set_chat_pending_image(Image::default());
         m.set_chat_drop_hint(false);
         m.set_chat_reply_id("".into());
+        m.set_chat_deleting("".into());
         m.set_chat_searching(false);
         m.set_chat_search_text("".into());
         m.set_chat_search_status("".into());
@@ -1836,8 +1878,8 @@ impl State {
         self.main.set_view("list".into());
     }
 
-    /// Échap : ferme ce qui est ouvert dans la conversation (recherche, envoi à confirmer,
-    /// réponse), sinon revient à la liste, brouillon gardé. `conv_id` : `None` pour la fenêtre
+    /// Échap : ferme ce qui est ouvert dans la conversation (question, recherche, envoi à
+    /// confirmer, réponse), sinon revient à la liste, brouillon gardé. `conv_id` : `None` pour la fenêtre
     /// principale. Faux : rien à faire ici, la touche va à Slint.
     fn escape(&mut self, conv_id: Option<&str>) -> bool {
         let inline = conv_id.is_none();
@@ -1848,9 +1890,15 @@ impl State {
             self.back_to_list();
             return true;
         }
+        if inline && self.main.get_view() == "list" && self.ask.is_some() {
+            self.tidy_answered(false);
+            return true;
+        }
         let Some(id) = conv_id.map(String::from).or_else(|| self.shown_inline()) else { return false };
         let Some(chat) = self.chats.get(&id) else { return false };
-        if chat.searching(&self.main) {
+        if chat.stop_deleting(&self.main) {
+            // La question s'en va, rien d'autre.
+        } else if chat.searching(&self.main) {
             chat.hide_search(&self.main);
             self.search_close(&id);
         } else if chat.pending.is_some() {
@@ -1882,6 +1930,130 @@ impl State {
         }
         self.show_main();
         true
+    }
+
+    /// Menu de la liste : `op` vaut "archive", "trash" ou "block".
+    fn tidy_chosen(&mut self, id: &str, op: &str) {
+        let Some(conv) = self.convs.iter().find(|c| c.id == id).cloned() else { return };
+        self.tidy_answered(false);
+        self.hide_note();
+        match op {
+            // Sans question : « Annuler » la remet dans la liste.
+            "archive" => self.tidy(conv, ConversationOp::Archive),
+            "trash" => self.ask_tidy(conv, ConversationOp::MoveToTrash),
+            "block" => self.ask_tidy(conv, ConversationOp::Block),
+            _ => {}
+        }
+    }
+
+    fn ask_tidy(&mut self, conv: Conversation, op: ConversationOp) {
+        let (text, yes) = tidy_question(&conv.name, op);
+        self.main.set_ask_text(text.into());
+        self.main.set_ask_yes(yes.into());
+        self.ask = Some((conv, op));
+    }
+
+    fn tidy_answered(&mut self, yes: bool) {
+        self.main.set_ask_text("".into());
+        if let Some((conv, op)) = self.ask.take()
+            && yes
+        {
+            self.tidy(conv, op);
+        }
+    }
+
+    fn tidy(&mut self, conv: Conversation, op: ConversationOp) {
+        if !self.connected {
+            self.show_note(crate::i18n::tr("Not connected to the phone."), None);
+            return;
+        }
+        let _ = self.cmd.send(Cmd::Tidy { conv: Box::new(conv), op });
+    }
+
+    /// Le téléphone l'a fait. Son propre avis peut arriver avant ou après.
+    pub fn tidied(&mut self, conv: Conversation, op: ConversationOp) {
+        let mut c = self.convs.iter().find(|c| c.id == conv.id).cloned().unwrap_or(conv);
+        c.status = tidied_status(op);
+        match c.status {
+            ConversationStatus::Archived => {
+                let text = crate::i18n::trf("Conversation archived: {}", &[&c.name]);
+                self.show_note(&text, Some(c.clone()));
+            }
+            ConversationStatus::Active => {}
+            _ => self.forget_conv(&c.id),
+        }
+        self.upsert_conversation(c);
+    }
+
+    pub fn tidy_failed(&mut self, conv: Conversation, op: ConversationOp, error: &str, refused: bool) {
+        // Téléphone sans corbeille, sans doute : une suppression définitive se redemande.
+        if refused && op == ConversationOp::MoveToTrash {
+            self.ask_tidy(conv, ConversationOp::DeleteForever);
+            return;
+        }
+        let text = crate::i18n::trf("{}: the phone did not confirm ({})", &[&conv.name, &error]);
+        self.show_note(&text, None);
+    }
+
+    fn undo_tidy(&mut self) {
+        let conv = self.undo.take();
+        self.hide_note();
+        if let Some(c) = conv {
+            self.tidy(c, ConversationOp::Unarchive);
+        }
+    }
+
+    /// Résultat en bas de la liste, dix secondes. `undo` : avec « Annuler ».
+    fn show_note(&mut self, text: &str, undo: Option<Conversation>) {
+        self.main.set_note_text(text.into());
+        self.main.set_note_undo(undo.is_some());
+        self.undo = undo;
+        self.note_timer.start(slint::TimerMode::SingleShot, Duration::from_secs(10), || {
+            with(|s| s.hide_note());
+        });
+    }
+
+    fn hide_note(&mut self) {
+        self.note_timer.stop();
+        self.undo = None;
+        self.main.set_note_text("".into());
+    }
+
+    /// Conversation supprimée ou bloquée : sa fenêtre et ce que RCSTalk en gardait s'en vont.
+    fn forget_conv(&mut self, id: &str) {
+        if self.inline.as_deref() == Some(id) {
+            self.close_inline();
+        }
+        if let Some(chat) = self.chats.remove(id)
+            && let View::Window(w) = &chat.view
+        {
+            let _ = w.hide();
+        }
+        self.drafts.remove(id);
+        self.outbox.retain(|o| o.conv.id != id);
+        self.msg_cache.remove(id);
+        self.cache_order.retain(|x| x != id);
+        self.list_codes.remove(id);
+        if self.settings.pinned_chats.remove(id).is_some() {
+            self.settings.save();
+        }
+        if self.alert_conv.as_deref() == Some(id) {
+            self.hide_alert();
+        }
+    }
+
+    /// « Supprimer » confirmé sous une conversation.
+    fn delete_message(&mut self, conv_id: &str, msg_id: &str) {
+        let Some(chat) = self.chats.get(conv_id) else { return };
+        if is_local(msg_id) || !chat.keys.iter().any(|(_, id)| id == msg_id) {
+            return;
+        }
+        if !self.connected {
+            chat.set_error(&self.main, crate::i18n::tr("Not connected to the phone."));
+            return;
+        }
+        chat.set_error(&self.main, "");
+        let _ = self.cmd.send(Cmd::DeleteMessage { conv_id: conv_id.to_string(), msg_id: msg_id.to_string() });
     }
 
     /// « Retour » de « Nouvelle conversation » et des Paramètres.
@@ -2371,7 +2543,7 @@ impl State {
 
     /// Supprimé sur le téléphone : il disparaît de la conversation, de la mémoire, de la réponse
     /// en cours, de l'alerte et du code à copier.
-    fn message_deleted(&mut self, conv_id: &str, msg_id: &str) {
+    pub fn message_deleted(&mut self, conv_id: &str, msg_id: &str) {
         if let Some(page) = self.msg_cache.get_mut(conv_id) {
             page.msgs.retain(|x| x.id != msg_id);
         }
@@ -3853,6 +4025,36 @@ fn request_image(chat: &mut Chat, key: &str, cmd: &UnboundedSender<Cmd>, scale: 
     let _ = cmd.send(Cmd::FetchImage { conv_id: chat.conv.id.clone(), key: key.to_string(), media, scale });
 }
 
+/// Question posée avant de ranger une conversation, et le bouton qui le confirme.
+fn tidy_question(name: &str, op: ConversationOp) -> (String, &'static str) {
+    use crate::i18n::{tr, trf};
+    match op {
+        ConversationOp::Block => (
+            trf("Block {}? You will no longer receive their messages. Only your phone can unblock them.", &[&name]),
+            tr("Block"),
+        ),
+        ConversationOp::DeleteForever => (
+            trf("Your phone refused to move it to the trash. Delete the conversation with {} for good?", &[&name]),
+            tr("Delete"),
+        ),
+        _ => (
+            trf("Delete the conversation with {}? It goes to the trash on your phone.", &[&name]),
+            tr("Delete"),
+        ),
+    }
+}
+
+/// État d'une conversation une fois rangée.
+fn tidied_status(op: ConversationOp) -> ConversationStatus {
+    match op {
+        ConversationOp::Archive => ConversationStatus::Archived,
+        ConversationOp::Unarchive | ConversationOp::Unblock => ConversationStatus::Active,
+        ConversationOp::MoveToTrash => ConversationStatus::Trash,
+        ConversationOp::DeleteForever => ConversationStatus::Deleted,
+        ConversationOp::Block | ConversationOp::BlockAndReport => ConversationStatus::Blocked,
+    }
+}
+
 /// Demande la vignette d'une image en partance qui vient de ce PC, une fois.
 fn request_local_image(chat: &mut Chat, o: &Outgoing, cmd: &UnboundedSender<Cmd>, scale: f32) {
     let Body::File(source, m) = &o.body else { return };
@@ -4625,6 +4827,24 @@ mod tests {
         assert_eq!(next_morning(at(25, 8, 0)), at(26, 8, 0).timestamp());
         assert_eq!(dnd_end(at(25, 8, 0).timestamp()).as_deref(), Some("08:00"));
         assert_eq!(dnd_end(DND_FOREVER), None);
+    }
+
+    #[test]
+    fn rangement() {
+        use ConversationOp::*;
+        let _langue = crate::i18n::test_lock();
+        // Rangée : hors de la liste. Annulée : elle y revient.
+        for op in [Archive, MoveToTrash, DeleteForever, Block] {
+            let c = Conversation { status: tidied_status(op), ..Default::default() };
+            assert_ne!(c.folder(), Some(Folder::Inbox), "{op:?}");
+        }
+        assert_eq!(tidied_status(Unarchive).folder(), Some(Folder::Inbox));
+        // Chaque question dit de qui il s'agit ; la suppression définitive le dit aussi.
+        for op in [MoveToTrash, DeleteForever, Block] {
+            assert!(tidy_question("Emma", op).0.contains("Emma"), "{op:?}");
+        }
+        assert!(tidy_question("Emma", DeleteForever).0.contains("for good"));
+        assert_eq!(tidy_question("Emma", Block).1, "Block");
     }
 
     #[test]

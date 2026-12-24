@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering::SeqCst};
 
 use gmessages_proto::{
-    AccountPairingOptions, Alert, BotGuardAttestation, CancelToken, Client, Config, Conversation, Cursor, Error, Event, Folder,
+    AccountPairingOptions, Alert, BotGuardAttestation, CancelToken, Client, Config, Conversation, ConversationOp, Cursor, Error, Event, Folder,
     GetOrCreateOutcome, LogoutReason, Media, MediaAvailability, MessageStatus, OutgoingMessage, PairingError, ReactionOp, SendResult, Session,
     Timestamp, pair_with_google_account,
 };
@@ -72,6 +72,10 @@ pub enum Cmd {
     /// Ajouter, changer ou retirer notre réaction à un message.
     React { conv: Box<Conversation>, msg_id: String, emoji: String, op: ReactionOp },
     MarkRead { conv_id: String, msg_id: String },
+    /// Archiver, mettre à la corbeille, supprimer ou bloquer une conversation, sur le téléphone.
+    Tidy { conv: Box<Conversation>, op: ConversationOp },
+    /// Supprimer un message sur le téléphone.
+    DeleteMessage { conv_id: String, msg_id: String },
     Retry { forget: bool },
     /// Le PC sort de veille : reconnexion sans attendre que l'ancienne connexion expire.
     Wake,
@@ -460,6 +464,12 @@ async fn wait_retry(rx: &mut UnboundedReceiver<Cmd>, delay: Option<std::time::Du
                 }
                 Some(Cmd::React { conv, .. }) => {
                     ui::post(move |s| s.chat_error(&conv.id, crate::i18n::tr("Not connected to the phone.")));
+                }
+                Some(Cmd::Tidy { conv, op }) => {
+                    ui::post(move |s| s.tidy_failed(*conv, op, crate::i18n::tr("Not connected to the phone."), false));
+                }
+                Some(Cmd::DeleteMessage { conv_id, .. }) => {
+                    ui::post(move |s| s.chat_error(&conv_id, crate::i18n::tr("Not connected to the phone.")));
                 }
                 Some(Cmd::LoadOlder { conv_id, cursor }) => {
                     ui::post(move |s| {
@@ -926,7 +936,12 @@ fn handle_cmd(client: &Client, queues: &Queues, cmd: Cmd) {
     let c = client.clone();
     let session = generation();
     // Écrire d'ici, c'est vouloir s'en servir ici : la main est reprise juste avant l'envoi.
-    if client.is_passive() && matches!(cmd, Cmd::Send { .. } | Cmd::React { .. } | Cmd::SendFile { .. }) {
+    if client.is_passive()
+        && matches!(
+            cmd,
+            Cmd::Send { .. } | Cmd::React { .. } | Cmd::SendFile { .. } | Cmd::Tidy { .. } | Cmd::DeleteMessage { .. }
+        )
+    {
         use_here(client);
     }
     match cmd {
@@ -982,6 +997,29 @@ fn handle_cmd(client: &Client, queues: &Queues, cmd: Cmd) {
                 if let Err(e) = c.react(&msg_id, &emoji, op, conv.sim_selector()).await {
                     let msg = crate::i18n::trf("The reaction could not be sent: {}", &[&e]);
                     post_gen(session, move |s| s.chat_error(&conv.id, &msg));
+                }
+            });
+        }
+        Cmd::Tidy { conv, op } => {
+            tokio::spawn(async move {
+                match c.update_conversation(op, &conv.id, conv.other_number()).await {
+                    Ok(()) => post_gen(session, move |s| s.tidied(*conv, op)),
+                    Err(e) => {
+                        let refused = matches!(e, Error::PhoneRefused(_));
+                        let msg = e.to_string();
+                        post_gen(session, move |s| s.tidy_failed(*conv, op, &msg, refused));
+                    }
+                }
+            });
+        }
+        Cmd::DeleteMessage { conv_id, msg_id } => {
+            tokio::spawn(async move {
+                match c.delete_message(&msg_id).await {
+                    Ok(()) => post_gen(session, move |s| s.message_deleted(&conv_id, &msg_id)),
+                    Err(e) => {
+                        let msg = crate::i18n::trf("The message could not be deleted: {}", &[&e]);
+                        post_gen(session, move |s| s.chat_error(&conv_id, &msg));
+                    }
                 }
             });
         }

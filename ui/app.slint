@@ -16,6 +16,8 @@ export struct ConvItem {
     code: string,
     // Numéro à copier (vide : groupe, ou expéditeur sans numéro).
     number: string,
+    // Un seul correspondant, que le téléphone peut bloquer.
+    can-block: bool,
 }
 
 // Pièce jointe d'un message.
@@ -699,6 +701,8 @@ component ConvRow inherits Rectangle {
     callback mark-read();
     callback copy-number();
     callback toggle-mute();
+    // "archive", "trash" ou "block" ; les deux derniers se confirment en bas de la liste.
+    callback tidy(string);
     height: 56px;
     ContextMenuArea {
         width: 100%;
@@ -725,6 +729,19 @@ component ConvRow inherits Rectangle {
             MenuItem {
                 title: @tr("Open in a window kept on top");
                 activated => { root.detach(true); }
+            }
+            MenuSeparator { }
+            MenuItem {
+                title: @tr("Archive");
+                activated => { root.tidy("archive"); }
+            }
+            MenuItem {
+                title: @tr("Delete…");
+                activated => { root.tidy("trash"); }
+            }
+            if root.item.can-block: MenuItem {
+                title: @tr("Block…");
+                activated => { root.tidy("block"); }
             }
         }
         touch := TouchArea {
@@ -877,6 +894,9 @@ component TextMenu inherits Rectangle {
     callback copy-link();
     callback web-search();
     callback forward();
+    // Faux : bulle provisoire, que le téléphone ne connaît pas.
+    in property <bool> can-delete;
+    callback delete-message();
     // Répondre et réagir (RCS). Réagir avec sa réaction actuelle la retire.
     in property <bool> can-answer;
     in property <string> my-reaction;
@@ -927,6 +947,11 @@ component TextMenu inherits Rectangle {
                 title: @tr("Forward…");
                 activated => { root.forward(); }
             }
+            if root.can-delete: MenuSeparator { }
+            if root.can-delete: MenuItem {
+                title: @tr("Delete…");
+                activated => { root.delete-message(); }
+            }
         }
     }
 }
@@ -938,6 +963,7 @@ component MediaMenu inherits Rectangle {
     callback open();
     callback copy-image();
     callback save();
+    callback delete-message();
     // Répondre et réagir (RCS). Réagir avec sa réaction actuelle la retire.
     in property <bool> can-answer;
     in property <string> my-reaction;
@@ -977,6 +1003,11 @@ component MediaMenu inherits Rectangle {
             MenuItem {
                 title: @tr("Save as…");
                 activated => { root.save(); }
+            }
+            MenuSeparator { }
+            MenuItem {
+                title: @tr("Delete…");
+                activated => { root.delete-message(); }
             }
         }
     }
@@ -1097,6 +1128,77 @@ component StatusLine inherits VerticalLayout {
     }
 }
 
+// Question avant de supprimer ou de bloquer. Échap y renonce.
+component AskBar inherits VerticalLayout {
+    in property <string> text;
+    in property <string> yes;
+    callback answered(bool);
+    Separator { }
+    VerticalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        padding-top: 8px;
+        padding-bottom: 8px;
+        spacing: 8px;
+        Text {
+            text: root.text;
+            font-size: 13px;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            alignment: start;
+            spacing: 8px;
+            Button {
+                text: root.yes;
+                clicked => { root.answered(true); }
+            }
+            Button {
+                text: @tr("Cancel");
+                clicked => { root.answered(false); }
+            }
+        }
+    }
+}
+
+// Conversation archivée (avec « Annuler ») ou refus du téléphone, en bas de la liste.
+component NoteBar inherits VerticalLayout {
+    in property <string> text;
+    in property <bool> undo;
+    callback undone();
+    callback closed();
+    Separator { }
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 8px;
+        padding-top: 6px;
+        padding-bottom: 6px;
+        spacing: 8px;
+        Text {
+            text: root.text;
+            font-size: 13px;
+            wrap: word-wrap;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+        }
+        if root.undo: VerticalLayout {
+            alignment: center;
+            LinkButton {
+                text: @tr("Undo");
+                clicked => { root.undone(); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            IconButton {
+                icon: @image-url("icons/close.svg");
+                label: @tr("Close");
+                icon-size: 12px;
+                clicked => { root.closed(); }
+            }
+        }
+    }
+}
+
 // Messages ouvert ailleurs : même ligne que celle d'une nouvelle version.
 component TakeoverBar inherits Rectangle {
     height: 36px;
@@ -1161,6 +1263,9 @@ component ChatPane inherits Rectangle {
     in-out property <string> search-text;
     in property <string> search-status;
     in property <bool> search-can-older;
+    // Message à supprimer, dès que c'est confirmé ("" : aucun).
+    in-out property <string> deleting;
+    callback delete-message(string);
     // Image collée (Ctrl+V) en attente : aperçu, avec Envoyer / Annuler.
     in property <bool> has-pending;
     in property <image> pending-image;
@@ -1529,6 +1634,7 @@ component ChatPane inherits Rectangle {
                                     my-reaction: m.my-reaction;
                                     reply => { root.reply(m.id); }
                                     react(e) => { root.react(m.id, e); }
+                                    delete-message => { root.deleting = m.id; }
                                     open => { root.open-media(p.key); }
                                     copy-image => { root.copy-image(p.key); }
                                     save => { root.save-media(p.key); }
@@ -1617,6 +1723,7 @@ component ChatPane inherits Rectangle {
                                     my-reaction: m.my-reaction;
                                     reply => { root.reply(m.id); }
                                     react(e) => { root.react(m.id, e); }
+                                    delete-message => { root.deleting = m.id; }
                                     open => { root.open-media(p.key); }
                                     save => { root.save-media(p.key); }
                                 }
@@ -1707,6 +1814,8 @@ component ChatPane inherits Rectangle {
                                             root.web-search(true);
                                         }
                                         forward => { root.forward(m.text); }
+                                        can-delete: !m.unsent;
+                                        delete-message => { root.deleting = m.id; }
                                     }
                                 }
                             }
@@ -1903,6 +2012,19 @@ component ChatPane inherits Rectangle {
                 font-italic: true;
                 vertical-alignment: center;
                 overflow: elide;
+            }
+        }
+        if root.deleting != "": AskBar {
+            text: @tr("Delete this message from your phone? This cannot be undone.");
+            yes: @tr("Delete");
+            answered(ok) => {
+                if ok {
+                    root.delete-message(root.deleting);
+                }
+                root.deleting = "";
+                if !root.read-only {
+                    input.focus();
+                }
             }
         }
         if root.has-pending: VerticalLayout {
@@ -2413,6 +2535,17 @@ export component MainWindow inherits Window {
     callback copy-list-code(string, string);
     callback mark-read(string);
     callback toggle-mute(string);
+    // Ranger une conversation : (conversation, "archive", "trash" ou "block").
+    callback tidy(string, string);
+    // Question en bas de la liste ("" : aucune), et le bouton qui confirme.
+    in property <string> ask-text;
+    in property <string> ask-yes;
+    callback ask-answered(bool);
+    // Résultat en bas de la liste ("" : aucun).
+    in property <string> note-text;
+    in property <bool> note-undo;
+    callback undo-tidy();
+    callback close-note();
     // Transfert d'un message : la liste sert à choisir la conversation.
     in property <bool> forwarding;
     in property <string> forward-text;
@@ -2442,6 +2575,8 @@ export component MainWindow inherits Window {
     in-out property <string> chat-draft;
     in-out property <bool> chat-settled: true;
     in property <string> chat-info;
+    in-out property <string> chat-deleting;
+    callback chat-delete-message(string);
     in-out property <bool> chat-searching;
     in-out property <string> chat-search-text;
     in property <string> chat-search-status;
@@ -2667,7 +2802,19 @@ export component MainWindow inherits Window {
                     mark-read => { root.mark-read(c.id); }
                     toggle-mute => { root.toggle-mute(c.id); }
                     copy-number => { root.copy-code(c.number); }
+                    tidy(op) => { root.tidy(c.id, op); }
                 }
+            }
+            if root.ask-text != "": AskBar {
+                text: root.ask-text;
+                yes: root.ask-yes;
+                answered(ok) => { root.ask-answered(ok); }
+            }
+            if root.note-text != "" && root.ask-text == "": NoteBar {
+                text: root.note-text;
+                undo: root.note-undo;
+                undone => { root.undo-tidy(); }
+                closed => { root.close-note(); }
             }
         }
 
@@ -2720,6 +2867,8 @@ export component MainWindow inherits Window {
             edit(id) => { root.chat-edit(id); }
             send-pending => { root.chat-send-pending(); }
             cancel-pending => { root.chat-cancel-pending(); }
+            deleting <=> root.chat-deleting;
+            delete-message(id) => { root.chat-delete-message(id); }
             searching <=> root.chat-searching;
             search-text <=> root.chat-search-text;
             search-status: root.chat-search-status;
@@ -2855,6 +3004,8 @@ export component ChatWindow inherits Window {
     in property <string> reply-author;
     in property <string> reply-text;
     in property <int> focus-tick;
+    in-out property <string> deleting;
+    callback delete-message(string);
     in-out property <bool> searching;
     in-out property <string> search-text;
     in property <string> search-status;
@@ -2947,6 +3098,8 @@ export component ChatWindow inherits Window {
             edit(id) => { root.edit(id); }
             send-pending => { root.send-pending(); }
             cancel-pending => { root.cancel-pending(); }
+            deleting <=> root.deleting;
+            delete-message(id) => { root.delete-message(id); }
             searching <=> root.searching;
             search-text <=> root.search-text;
             search-status: root.search-status;

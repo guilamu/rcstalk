@@ -2,7 +2,7 @@
 
 **A native, lightweight portable Windows client for your phone's SMS and RCS, in small windows inspired by Google Talk.**
 
-**Current version: v0.1.32** · [Download for Windows](https://github.com/guilamu/rcstalk/releases/latest) (portable .exe)
+**Current version: v0.1.33** · [Download for Windows](https://github.com/guilamu/rcstalk/releases/latest) (portable .exe)
 
 ![RCSTalk: conversation list, a conversation, a separate group window, a new conversation and an alert](captures/rcstalk.png)
 
@@ -58,6 +58,8 @@ and RCS:
 - **Right-click menus**: copy the selected part of a message, the whole message or its links,
   search the web for the selection, or forward the message (you pick the conversation, the text
   waits in its reply box). Images can be copied. In the list: mark as read, copy the number.
+- **Tidy up from the PC**: right-click a conversation to archive, delete or block it, or a message to
+  delete it. Your phone does it, and RCSTalk asks before deleting or blocking.
 - **Search in a conversation** with Ctrl+F or the magnifier: matches are outlined, the arrows
   go from one to the next, and "Search older messages" keeps looking further back.
 - **New conversation**: search your phone's contacts by name or number.
@@ -151,6 +153,19 @@ rcstalk --demo [--dark] [--no-taskbar] [--shots <folder>]
 ```
 
 ## Changelog
+
+### 0.1.33 (2026-12-24)
+
+**Added**
+
+- Right-click a conversation in the list to archive it, delete it or block its sender. Archiving can be undone
+  for ten seconds. A deleted conversation goes to the trash of your phone.
+- Right-click a message, an image or a file to delete it from your phone.
+- RCSTalk asks for confirmation before deleting or blocking. Escape cancels.
+
+**Fixed**
+
+- A conversation archived or deleted while the list was loading could come back in the list.
 
 ### 0.1.32 (2026-12-24)
 

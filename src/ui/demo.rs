@@ -55,6 +55,7 @@ pub fn spawn(mut rx: UnboundedReceiver<Cmd>) {
                         post(move |s| s.image_loaded(&conv_id, &key, t));
                     }
                 }
+                Cmd::Tidy { conv, op } => post(move |s| s.tidied(*conv, op)),
                 Cmd::LoadContacts => post(|s| s.add_contacts(contacts(), true)),
                 // Message qui ne part pas : pas de réponse.
                 Cmd::Send { ref tmp_id, .. } if tmp_id == "demo" => {}
@@ -164,7 +165,24 @@ pub fn start(shots: Option<PathBuf>, video: Option<PathBuf>) {
             s.main.set_view("list".into());
             s.open_chat("dental");
         }),
-        Box::new(|s, d| shot(s.main.window(), d, "short")),
+        Box::new(|s, d| {
+            shot(s.main.window(), d, "short");
+            s.main.set_chat_deleting("r1".into());
+        }),
+        // Supprimer un message, supprimer une conversation, en archiver une.
+        Box::new(|s, d| {
+            shot(s.main.window(), d, "delete-message");
+            s.close_inline();
+            s.tidy_chosen("emma", "trash");
+        }),
+        Box::new(|s, d| {
+            shot(s.main.window(), d, "delete-conversation");
+            s.tidy_chosen("dental", "archive");
+        }),
+        Box::new(|s, d| {
+            shot(s.main.window(), d, "archived");
+            s.undo_tidy();
+        }),
         Box::new(|s, _| s.start_forward("The view from the top is unreal")),
         Box::new(|s, d| {
             shot(s.main.window(), d, "forward");
