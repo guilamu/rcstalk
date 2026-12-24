@@ -2,7 +2,7 @@
 
 **A native, lightweight portable Windows client for your phone's SMS and RCS, in small windows inspired by Google Talk.**
 
-**Current version: v0.1.30** · [Download for Windows](https://github.com/guilamu/rcstalk/releases/latest) (portable .exe)
+**Current version: v0.1.31** · [Download for Windows](https://github.com/guilamu/rcstalk/releases/latest) (portable .exe)
 
 ![RCSTalk: conversation list, a conversation, a separate group window, a new conversation and an alert](captures/rcstalk.png)
 
@@ -150,6 +150,13 @@ rcstalk --demo [--dark] [--no-taskbar] [--shots <folder>]
 ```
 
 ## Changelog
+
+### 0.1.31 (2026-12-24)
+
+**Fixed**
+
+- Three-digit codes ("376 is your code") had no Copy button. They now get one when the sentence names the
+  number as the code, so "120 minutes" or "150 points" still do not.
 
 ### 0.1.30 (2026-12-24)
 

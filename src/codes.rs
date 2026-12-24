@@ -9,15 +9,25 @@ const KEYWORDS: &[&str] = &[
     "clave", "contrasena", "token", "jeton", "cle ", "key",
 ];
 
+/// Mots qui désignent le code lui-même : exigés, tout près, pour un nombre de 3 chiffres.
+const CODE_WORDS: &[&str] =
+    &["code", "otp", "password", "passcode", "mot de passe", "pin", "codigo", "clave", "contrasena"];
+
+/// Codes de 3 chiffres écartés : promotions, erreurs, durées et quantités.
+const NOT_SHORT: &[&str] = &["promo", "reduc", "remise", "coupon", "discount", "descuento", "erreur", "error"];
+const UNITS: &[&str] = &["min", "sec", "heure", "hour", "hora", "jour", "day", "dia", "point", "pts", "punto", "km", "mo ", "go "];
+
 /// Le code à usage unique du message, sans séparateurs (`None` s'il n'y en a pas).
 ///
 /// Il faut un mot qui annonce un code (« code », « vérification », « OTP »…) et un nombre
 /// de 4 à 8 chiffres, éventuellement en deux groupes (« 123 456 », « 123-456 »), qui ne
 /// soit ni une date, ni une heure, ni un montant, ni un morceau de numéro de téléphone.
 /// S'il y en a plusieurs, c'est le plus proche d'un mot annonciateur qui est retenu.
+/// Un nombre de 3 chiffres compte aussi si la phrase le désigne (« 376 est votre code »,
+/// « code : 376 »), sauf si elle désigne de la même façon un nombre plus long.
 pub fn find_code(text: &str) -> Option<String> {
     // La plupart des messages : pas assez de chiffres, rien à analyser.
-    if digits_in(text) < 4 {
+    if digits_in(text) < 3 {
         return None;
     }
     let chars: Vec<char> = text.chars().map(fold).collect();
@@ -40,7 +50,15 @@ pub fn find_code(text: &str) -> Option<String> {
         return None;
     }
     let mut best: Option<(usize, String)> = None;
+    let mut best_named = false;
+    let mut short = None;
     for (start, end, code) in candidates(&chars) {
+        if code.len() == 3 {
+            if short.is_none() && !NOT_SHORT.iter().any(|w| lower.contains(w)) && !unit_after(&chars, end) && named(&chars, start, end) {
+                short = Some(code);
+            }
+            continue;
+        }
         let dist = keys
             .iter()
             .map(|&k| if k <= start { start - k } else { (k - end) * 3 })
@@ -48,9 +66,53 @@ pub fn find_code(text: &str) -> Option<String> {
             .unwrap_or(usize::MAX);
         if best.as_ref().is_none_or(|(d, _)| dist < *d) {
             best = Some((dist, code));
+            best_named = named(&chars, start, end);
         }
     }
-    best.map(|(_, c)| c)
+    match best {
+        Some((_, code)) if best_named || short.is_none() => Some(code),
+        _ => short,
+    }
+}
+
+/// La phrase désigne ce nombre comme le code : « 376 est votre code », « code : 376 »,
+/// « votre code de vérification est 376 », « code 376 ».
+fn named(c: &[char], start: usize, end: usize) -> bool {
+    /// Au plus, entre le nombre et le mot (« your Planity verification »).
+    const NEAR: usize = 32;
+    let words = |s: &str| s.chars().all(|x| x.is_alphabetic() || matches!(x, ' ' | '-' | '\'' | '’'));
+    // Après : un verbe, puis le mot, dans la même phrase.
+    let after: String = c[end..].iter().take(NEAR + 12).collect();
+    for verb in [" est ", " is ", " es "] {
+        let Some(rest) = after.strip_prefix(verb) else { continue };
+        for w in CODE_WORDS {
+            if let Some(i) = rest.find(w)
+                && (i == 0 || rest[..i].ends_with(' '))
+                && rest[..i].chars().count() <= NEAR
+                && words(&rest[..i])
+            {
+                return true;
+            }
+        }
+    }
+    // Avant : le mot, puis rien, « : » ou un verbe juste devant le nombre.
+    let before: String = c[start.saturating_sub(NEAR + 16)..start].iter().collect();
+    CODE_WORDS.iter().any(|w| {
+        let Some(i) = before.rfind(w) else { return false };
+        if before[..i].chars().next_back().is_some_and(char::is_alphanumeric) {
+            return false;
+        }
+        let between = before[i + w.len()..].trim_end();
+        let link = [":", "=", " est", " is", " es"].iter().find_map(|l| between.strip_suffix(l));
+        between.is_empty() || link.is_some_and(|x| words(x) && x.chars().count() <= NEAR)
+    })
+}
+
+/// « 120 minutes », « 150 points » : une quantité.
+fn unit_after(c: &[char], end: usize) -> bool {
+    let after: String = c[end..].iter().chain(&[' ']).take(8).collect();
+    let word = after.trim_start_matches([' ', '-']);
+    UNITS.iter().any(|u| word.starts_with(u))
 }
 
 /// Code affiché en deux groupes quand il est assez long : « 426 980 », « 1234 5678 »,
@@ -230,7 +292,7 @@ fn candidates(c: &[char]) -> Vec<(usize, usize, String)> {
         }
         let end = j;
         i = end;
-        if !(4..=8).contains(&digits.len()) || !clean_before(c, start) || continues(c, end) {
+        if !(3..=8).contains(&digits.len()) || !clean_before(c, start) || continues(c, end) {
             continue;
         }
         out.push((start, end, digits));
@@ -313,6 +375,18 @@ mod tests {
             ("<#> 827364 est votre code WhatsApp. abc123xyz", "827364"),
             ("Votre mot de passe temporaire est 77421903", "77421903"),
             ("Code\u{a0}: 246810", "246810"),
+            // 3 chiffres, désignés par la phrase.
+            ("Bienvenue sur Planity! 376 est votre code SMS de verification a saisir.", "376"),
+            ("376 is your Planity verification code", "376"),
+            ("Votre code de vérification est 809.", "809"),
+            ("Code de vérification Planity : 809, valable 120 minutes", "809"),
+            ("Tu código es 512", "512"),
+            ("PIN 041", "041"),
+            // Un autre nombre, plus long, que la phrase ne désigne pas.
+            ("Planity : 376 est votre code. STOP au 36180", "376"),
+            ("Bienvenue 2026 ! Votre code : 809", "809"),
+            // Désigné lui aussi : le plus long l'emporte.
+            ("Your code is 4821. PIN: 123", "4821"),
         ];
         for (sms, code) in cas {
             assert_eq!(find_code(sms).as_deref(), Some(code), "{sms}");
@@ -361,6 +435,17 @@ mod tests {
             "Votre code client est le +33612345678",
             "Le sapin 2026 est arrivé",
             "Montant du code de réduction : 1250,50 €",
+            // 3 chiffres sans rapport avec un code.
+            "Votre code expire dans 120 secondes",
+            "Code valable : 120 minutes",
+            "Votre code promo : 150 points offerts",
+            "Error code: 404",
+            "Connexion : 376 Mo utilisés",
+            "Rendez-vous salle 204, demande le code à l'accueil",
+            "Le code est affiché au 376 rue de la Paix",
+            "376 est le total, code à suivre",
+            "Digicode 376",
+            "Votre code est le 376 €",
         ];
         for sms in cas {
             assert_eq!(find_code(sms), None, "{sms}");
