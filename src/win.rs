@@ -233,6 +233,43 @@ pub fn virtual_screen() -> (i32, i32, i32, i32) {
     }
 }
 
+/// Un programme occupe tout l'écran (film, jeu, présentation) : Windows retient alors aussi
+/// ses propres notifications.
+pub fn full_screen() -> bool {
+    use windows_sys::Win32::UI::Shell::{
+        QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState,
+    };
+    let mut state = 0;
+    let ok = unsafe { SHQueryUserNotificationState(&mut state) } >= 0;
+    ok && matches!(state, QUNS_BUSY | QUNS_RUNNING_D3D_FULL_SCREEN | QUNS_PRESENTATION_MODE)
+}
+
+static RESUME_HANDLER: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>> = std::sync::OnceLock::new();
+
+/// Appelle `f` (depuis un fil du système) quand le PC sort de veille.
+pub fn on_resume(f: impl Fn() + Send + Sync + 'static) {
+    use std::ffi::c_void;
+    use windows_sys::Win32::System::Power::{DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS, PowerRegisterSuspendResumeNotification};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{DEVICE_NOTIFY_CALLBACK, PBT_APMRESUMEAUTOMATIC};
+    unsafe extern "system" fn changed(_: *const c_void, what: u32, _: *const c_void) -> u32 {
+        if what == PBT_APMRESUMEAUTOMATIC
+            && let Some(f) = RESUME_HANDLER.get()
+        {
+            f();
+        }
+        0
+    }
+    if RESUME_HANDLER.set(Box::new(f)).is_err() {
+        return;
+    }
+    let mut params = DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS { Callback: Some(changed), Context: std::ptr::null_mut() };
+    let mut handle: *mut c_void = std::ptr::null_mut();
+    // Inscription gardée jusqu'à la fin du processus.
+    unsafe {
+        PowerRegisterSuspendResumeNotification(DEVICE_NOTIFY_CALLBACK, (&raw mut params).cast(), &mut handle);
+    }
+}
+
 /// Son de Windows « Nouveau message instantané ».
 pub fn play_message_sound() {
     let alias = wide("Notification.IM");

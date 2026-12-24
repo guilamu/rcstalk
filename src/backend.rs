@@ -3,10 +3,12 @@
 
 use std::path::{Path, PathBuf};
 
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering::SeqCst};
+
 use gmessages_proto::{
-    AccountPairingOptions, BotGuardAttestation, CancelToken, Client, Config, Conversation, Cursor, Error, Event, Folder,
+    AccountPairingOptions, Alert, BotGuardAttestation, CancelToken, Client, Config, Conversation, Cursor, Error, Event, Folder,
     GetOrCreateOutcome, LogoutReason, Media, MediaAvailability, OutgoingMessage, PairingError, ReactionOp, SendResult, Session,
-    pair_with_google_account,
+    Timestamp, pair_with_google_account,
 };
 use tokio::sync::mpsc::UnboundedReceiver;
 
@@ -43,6 +45,15 @@ pub fn busy() -> bool {
     BUSY.load(std::sync::atomic::Ordering::SeqCst) > 0
 }
 
+/// Début de la coupure en cours (µs Unix) ; 0 : connecté.
+static CUT: AtomicI64 = AtomicI64::new(0);
+/// Le téléphone ne répond pas.
+static SILENT: AtomicBool = AtomicBool::new(false);
+/// Liste à redemander dès que RCSTalk a la main (sortie de veille, « Utiliser ici »).
+static REFRESH: AtomicBool = AtomicBool::new(false);
+/// Coupure (µs) après laquelle la liste est redemandée : elle a pu changer entre-temps.
+const LONG_CUT: i64 = 60 * 1_000_000;
+
 /// Ordres envoyés par l'interface.
 pub enum Cmd {
     LoadMessages(String),
@@ -55,6 +66,10 @@ pub enum Cmd {
     React { conv: Box<Conversation>, msg_id: String, emoji: String, op: ReactionOp },
     MarkRead { conv_id: String, msg_id: String },
     Retry { forget: bool },
+    /// Le PC sort de veille : reconnexion sans attendre que l'ancienne connexion expire.
+    Wake,
+    /// Reprendre la main à l'autre navigateur où Messages est ouvert.
+    UseHere,
     /// Associer le téléphone par le compte Google (Google a retiré le code QR en 2026).
     Pair,
     /// Contacts du téléphone, pour « Nouvelle conversation ».
@@ -406,6 +421,11 @@ async fn wait_retry(rx: &mut UnboundedReceiver<Cmd>, delay: Option<std::time::Du
                 None => return None,
                 Some(Cmd::Retry { forget }) => return Some(forget),
                 Some(Cmd::Pair) => return Some(false),
+                // Le réseau revient quelques secondes après Windows.
+                Some(Cmd::Wake) if delay.is_some() => {
+                    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                    return Some(false);
+                }
                 // Pas connecté : dissocier revient à oublier la session.
                 Some(Cmd::Unpair) => return Some(true),
                 Some(Cmd::Send { tmp_id, .. }) => {
@@ -608,9 +628,13 @@ async fn run(mut rx: UnboundedReceiver<Cmd>) {
 
         failures = 0;
         log_session("connected");
+        CUT.store(0, SeqCst);
+        SILENT.store(false, SeqCst);
+        REFRESH.store(false, SeqCst);
         let connected_at = std::time::Instant::now();
         ui::post(|s| {
             s.show_state("ready", "");
+            s.set_elsewhere(false);
             s.set_footer(crate::i18n::tr("Loading conversations…"));
             s.reload_open_chats();
         });
@@ -725,27 +749,102 @@ fn refusal(r: SendResult) -> String {
 
 fn handle_event(client: &Client, ev: Event) {
     match ev {
-        Event::Active | Event::PhoneResponding => ui::post(|s| s.set_footer("")),
+        // Première connexion, ou fin d'une coupure.
+        Event::Connected => {
+            let since = CUT.swap(0, SeqCst);
+            if since == 0 {
+                return;
+            }
+            let long = Timestamp::now().as_micros() - since > LONG_CUT;
+            if long && !client.is_passive() && !REFRESH.load(SeqCst) {
+                refresh(client);
+            } else {
+                let silent = SILENT.load(SeqCst);
+                let footer = if silent { crate::i18n::tr("The phone is not responding") } else { "" };
+                ui::post(move |s| s.back_online(footer));
+            }
+        }
+        // RCSTalk a la main : connexion, reconnexion complète ou « Utiliser ici ».
+        Event::Active => {
+            SILENT.store(false, SeqCst);
+            ui::post(|s| {
+                s.set_elsewhere(false);
+                s.set_footer("");
+            });
+            if REFRESH.swap(false, SeqCst) {
+                refresh(client);
+            }
+        }
+        Event::PhoneResponding => {
+            SILENT.store(false, SeqCst);
+            ui::post(|s| s.set_footer(""));
+        }
         Event::ConversationUpdated(c) => ui::post(move |s| s.upsert_conversation(*c)),
         Event::MessageUpserted { message, old } => {
             ui::post(move |s| s.message_upserted(*message, old))
         }
         Event::Typing(t) => ui::post(move |s| s.set_typing(&t.conversation_id, t.typing)),
         Event::SessionChanged(sess) => save_session(&sess),
-        Event::PhoneNotResponding => ui::post(|s| s.set_footer(crate::i18n::tr("The phone is not responding"))),
+        Event::PhoneNotResponding => {
+            SILENT.store(true, SeqCst);
+            ui::post(|s| s.set_footer(crate::i18n::tr("The phone is not responding")));
+        }
         Event::Disconnected { retry_in, .. } => {
+            // Le début de la coupure, pas chacun des essais manqués.
+            let _ = CUT.compare_exchange(0, Timestamp::now().as_micros(), SeqCst, SeqCst);
             let msg = crate::i18n::trf("Connection lost, retrying in {} s", &[&retry_in.as_secs()]);
             ui::post(move |s| s.set_footer(&msg));
         }
+        // Messages ouvert dans un autre navigateur : on ne lui reprend pas la main d'office, sinon
+        // chacun la reprend à l'autre sans fin. Court délai : l'alerte peut viser notre propre
+        // session d'avant, et `BrowserActive` suit alors.
+        Event::Alert(Alert::BrowserInactive) => {
+            let c = client.clone();
+            let session = generation();
+            tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                if c.is_passive() && !c.is_closed() {
+                    log_session("paused: Messages opened in another browser");
+                    post_gen(session, |s| s.set_elsewhere(true));
+                }
+            });
+        }
+        Event::Alert(Alert::BrowserActive) => ui::post(|s| s.set_elsewhere(false)),
+        // Main perdue sans que personne l'ait prise (délai, inactivité) : on la reprend.
         Event::Alert(a) if a.is_browser_inactive() => {
-            // Une autre session web a pris la main : on la reprend (essai).
             let c = client.clone();
             tokio::spawn(async move {
-                let _ = c.activate().await;
+                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                if !c.is_passive() {
+                    REFRESH.store(true, SeqCst);
+                    let _ = c.activate().await;
+                }
             });
         }
         _ => {}
     }
+}
+
+/// Redemande la liste et les conversations ouvertes : des changements ont pu échapper.
+fn refresh(client: &Client) {
+    ui::post(|s| s.reloading());
+    tokio::spawn(load_conversations(client.clone()));
+}
+
+/// Reprend la main à l'autre navigateur ; `Event::Active` suit et relit la liste.
+fn use_here(client: &Client) {
+    REFRESH.store(true, SeqCst);
+    let c = client.clone();
+    let session = generation();
+    tokio::spawn(async move {
+        if let Err(e) = c.activate().await {
+            let msg = crate::i18n::trf("Connection failed: {}", &[&e]);
+            post_gen(session, move |s| {
+                s.set_elsewhere(true);
+                s.set_footer(&msg);
+            });
+        }
+    });
 }
 
 /// Comme `ui::post`, mais rien ne se passe si le téléphone a été dissocié (ou un autre
@@ -761,7 +860,31 @@ fn post_gen(session: u64, f: impl FnOnce(&mut ui::State) + Send + 'static) {
 fn handle_cmd(client: &Client, send_tx: &SendQueue, cmd: Cmd) {
     let c = client.clone();
     let session = generation();
+    // Écrire d'ici, c'est vouloir s'en servir ici : la main est reprise juste avant l'envoi.
+    if client.is_passive()
+        && matches!(
+            cmd,
+            Cmd::Send { .. } | Cmd::React { .. } | Cmd::PickAndSend { .. } | Cmd::SendImage { .. } | Cmd::SendFiles { .. }
+        )
+    {
+        use_here(client);
+    }
     match cmd {
+        Cmd::UseHere => use_here(client),
+        Cmd::Wake => {
+            log_session("resumed from sleep");
+            REFRESH.store(true, SeqCst);
+            tokio::spawn(async move {
+                // Le réseau revient quelques secondes après Windows. Second essai s'il a
+                // tardé : la bibliothèque attendrait 10 à 15 s de plus.
+                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                c.reconnect();
+                tokio::time::sleep(std::time::Duration::from_secs(6)).await;
+                if CUT.load(SeqCst) != 0 && !c.is_closed() {
+                    c.reconnect();
+                }
+            });
+        }
         Cmd::LoadMessages(id) => {
             tokio::spawn(async move {
                 match c.list_messages(&id, MESSAGES_PAGE, None).await {

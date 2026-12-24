@@ -152,3 +152,9 @@ the specification is silent or ambiguous, the choice made is listed here.
     pairs from scratch, so the phone timestamp (field 8.2) is not stored in the session.
 58. **Missing ids** (§7) are filled when converting to the public `Conversation` and `Message`
     types, the path every received conversation and message takes.
+
+## Changes made for RCSTalk
+
+59. **Active role** (§7): alert 1 (another browser took over) makes the client passive: no ping, catch-up or
+    activation, even after a reconnection, until `Client::activate`. Alert 2 ends it. Alerts are not
+    deduplicated, since the same one always has the same bytes.

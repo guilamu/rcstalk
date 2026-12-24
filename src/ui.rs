@@ -18,10 +18,10 @@ use tray_icon::menu::MenuEvent;
 use tray_icon::{MouseButton, MouseButtonState, TrayIconEvent};
 
 use crate::backend::{self, Busy, Cmd};
-use crate::settings::{Geometry, PinnedChat, Settings};
+use crate::settings::{DND_FOREVER, Geometry, PinnedChat, Settings};
 use crate::tray::{self, Tray};
 use crate::{media, updates, win};
-use crate::{AlertWindow, ChatWindow, ContactItem, ConvItem, MainWindow, MediaItem, MsgItem, Prefs, SettingsWindow};
+use crate::{AlertWindow, ChatWindow, ContactItem, ConvItem, MainWindow, MediaItem, MsgItem, Prefs, SettingsWindow, Takeover};
 
 pub mod demo;
 
@@ -597,6 +597,10 @@ pub struct State {
     typing_timer: slint::Timer,
     /// Fin d'affichage de l'alerte.
     alert_timer: slint::Timer,
+    /// Fin de « Ne pas déranger » ; armée seulement s'il en a une.
+    dnd_timer: slint::Timer,
+    /// Messages est ouvert dans un autre navigateur : le téléphone n'envoie plus rien ici.
+    elsewhere: bool,
     /// Fenêtre au premier plan au dernier changement (poignée Windows).
     last_foreground: isize,
     /// Version plus récente publiée sur GitHub.
@@ -657,6 +661,14 @@ pub fn init(main: &MainWindow, cmd: UnboundedSender<Cmd>, settings: Settings, up
         slint::Timer::single_shot(Duration::ZERO, move || {
             with(|s| s.mark_conv_read(&id));
         });
+    });
+    main.on_toggle_mute(|id| {
+        slint::Timer::single_shot(Duration::ZERO, move || {
+            with(|s| s.toggle_mute(&id));
+        });
+    });
+    main.global::<Takeover>().on_use_here(|| {
+        with(|s| s.use_here());
     });
     main.on_chat_copy_image(|id| {
         with(|s| {
@@ -869,6 +881,11 @@ pub fn init(main: &MainWindow, cmd: UnboundedSender<Cmd>, settings: Settings, up
         post(move |s| s.menu_chosen(&id));
     })));
     win::on_show_requested(|| post(|s| s.show_main()));
+    let c = cmd.clone();
+    win::on_resume(move || {
+        let _ = c.send(Cmd::Wake);
+        post(|s| s.woke());
+    });
     win::on_minimize_off_taskbar(|| {
         post(|s| {
             s.save_main_geometry();
@@ -920,6 +937,8 @@ pub fn init(main: &MainWindow, cmd: UnboundedSender<Cmd>, settings: Settings, up
             notified: HashSet::new(),
             typing_timer: slint::Timer::default(),
             alert_timer: slint::Timer::default(),
+            dnd_timer: slint::Timer::default(),
+            elsewhere: false,
             last_foreground: 0,
             update: None,
             update_step: UpdateStep::Offered,
@@ -937,6 +956,7 @@ pub fn init(main: &MainWindow, cmd: UnboundedSender<Cmd>, settings: Settings, up
         // liste comprise) : ils doivent être remplis dès le départ.
         fill_prefs(&s.main.global::<Prefs>(), &s.settings, false);
         s.apply_theme(false);
+        s.dnd_changed();
         updates::set_enabled(s.settings.check_updates);
     });
     if !start_hidden {
@@ -999,6 +1019,15 @@ fn sync_rows(model: &VecModel<ConvItem>, items: Vec<ConvItem>) {
     }
 }
 
+/// Montre une fenêtre, sans rien faire si elle l'est déjà. Le premier `show()` d'une fenêtre déjà
+/// visible efface dans Slint 1.19 le dessin en attente (`set_visibility`) : si le précédent date de
+/// moins d'une image, plus rien ne le redemande et la fenêtre reste figée sur sa dernière image.
+fn show_window(c: &impl ComponentHandle) {
+    if !c.window().is_visible() {
+        let _ = c.show();
+    }
+}
+
 /// Position et taille actuelles d'une fenêtre.
 fn geometry_of(w: &slint::Window) -> Geometry {
     let p = w.position();
@@ -1025,7 +1054,7 @@ impl State {
         if w.is_minimized() {
             w.set_minimized(false);
         }
-        let _ = self.main.show();
+        show_window(&self.main);
         if win::hwnd(w).is_none() {
             // Au lancement, la fenêtre n'est créée qu'au démarrage de la boucle d'événements.
             post(|s| {
@@ -1172,10 +1201,12 @@ impl State {
         self.cache_order.clear();
         // Copies de pièces jointes de l'ancien téléphone.
         media::clear_temp_files();
-        if !self.settings.pinned_chats.is_empty() {
+        if !self.settings.pinned_chats.is_empty() || !self.settings.muted_chats.is_empty() {
             self.settings.pinned_chats.clear();
+            self.settings.muted_chats.clear();
             self.settings.save();
         }
+        self.set_elsewhere(false);
         self.convs.clear();
         self.typing.clear();
         self.contacts = None;
@@ -1292,6 +1323,7 @@ impl State {
                     .into(),
                 time: short_time(c.last_activity, today).into(),
                 unread: c.unread,
+                muted: self.settings.muted_chats.contains(&c.id),
                 typing: self.typing.contains_key(&c.id),
                 code: match list_code(c, &self.list_codes, now) {
                     Some((code, at)) => {
@@ -1348,7 +1380,7 @@ impl State {
                     if w.window().is_minimized() {
                         w.window().set_minimized(false);
                     }
-                    let _ = w.show();
+                    show_window(w);
                     win::bring_to_front(w.window());
                     chat.release_timer.stop();
                 }
@@ -1597,7 +1629,12 @@ impl State {
             slint::CloseRequestResponse::HideWindow
         });
 
-        let _ = w.show();
+        let takeover = w.global::<Takeover>();
+        takeover.set_active(self.elsewhere);
+        takeover.on_use_here(|| {
+            with(|s| s.use_here());
+        });
+        show_window(&w);
         win::set_on_top_menu(w.window(), w.get_pinned(), crate::i18n::tr("Always on top"));
         win::bring_to_front(w.window());
         let id = conv.id.clone();
@@ -1866,9 +1903,7 @@ impl State {
         };
         follow_later(chat, &self.main);
         match &chat.view {
-            View::Window(w) => {
-                let _ = w.show();
-            }
+            View::Window(w) => show_window(w),
             View::Main => self.show_main(),
         }
     }
@@ -2742,6 +2777,9 @@ impl State {
     // ------------------------------------------------------------ alerte
 
     fn notify(&mut self, m: &Message) {
+        if self.settings.muted_chats.contains(&m.conversation_id) || self.quiet() {
+            return;
+        }
         if self.settings.sound {
             win::play_message_sound();
         }
@@ -2821,7 +2859,7 @@ impl State {
 
         let previous = win::foreground();
         let was_visible = a.window().is_visible();
-        let _ = a.show();
+        show_window(&a);
         self.place_alert();
         if !was_visible {
             // Hors de la barre des tâches, et le focus revient où il était.
@@ -2955,6 +2993,114 @@ impl State {
         }
     }
 
+    /// Pas d'alerte en ce moment : « Ne pas déranger », ou un programme en plein écran.
+    fn quiet(&self) -> bool {
+        Local::now().timestamp() < self.settings.dnd_until
+            || self.settings.quiet_fullscreen && win::full_screen()
+    }
+
+    /// « Ne pas déranger » jusqu'à `until` (voir `Settings::dnd_until`).
+    fn set_dnd(&mut self, until: i64) {
+        self.settings.dnd_until = until;
+        self.settings.save();
+        self.dnd_changed();
+    }
+
+    /// Montre « Ne pas déranger » dans les Paramètres et le menu de l'icône, et prévoit sa fin.
+    fn dnd_changed(&mut self) {
+        let now = Local::now().timestamp();
+        if self.settings.dnd_until != 0 && self.settings.dnd_until <= now {
+            self.settings.dnd_until = 0;
+            self.settings.save();
+        }
+        let until = self.settings.dnd_until;
+        if until == 0 || until == DND_FOREVER {
+            self.dnd_timer.stop();
+        } else {
+            let left = Duration::from_secs((until - now) as u64 + 1);
+            self.dnd_timer.start(slint::TimerMode::SingleShot, left, || {
+                with(|s| s.dnd_changed());
+            });
+        }
+        fill_dnd(&self.main.global::<Prefs>(), &self.settings);
+        if let Some(w) = &self.settings_win {
+            fill_dnd(&w.global::<Prefs>(), &self.settings);
+        }
+        self.refresh_tray(false);
+    }
+
+    /// Coupe ou rétablit les alertes d'une conversation (sur ce PC seulement).
+    fn toggle_mute(&mut self, id: &str) {
+        if !self.settings.muted_chats.remove(id) {
+            self.settings.muted_chats.insert(id.to_string());
+            if self.alert_conv.as_deref() == Some(id) {
+                self.hide_alert();
+            }
+        }
+        self.settings.save();
+        self.refresh_list();
+    }
+
+    /// Messages a été ouvert dans un autre navigateur, ou la main est revenue à RCSTalk.
+    pub fn set_elsewhere(&mut self, on: bool) {
+        if self.elsewhere == on {
+            return;
+        }
+        self.elsewhere = on;
+        self.main.global::<Takeover>().set_active(on);
+        for chat in self.chats.values() {
+            if let View::Window(w) = &chat.view {
+                w.global::<Takeover>().set_active(on);
+            }
+        }
+        self.refresh_tray(false);
+        if !on {
+            if self.alert_conv.is_none() {
+                self.hide_alert();
+            }
+        } else if self.settings.popup_enabled && !self.quiet() {
+            // Les messages n'arrivent plus ici : à dire même si la fenêtre est cachée.
+            self.show_alert(
+                None,
+                crate::i18n::tr("RCSTalk is paused"),
+                crate::i18n::tr("Messages is open in another browser: new messages no longer arrive here."),
+                false,
+                "",
+            );
+        }
+    }
+
+    /// « Utiliser ici ».
+    fn use_here(&mut self) {
+        self.set_elsewhere(false);
+        self.set_footer(crate::i18n::tr("Connecting to the phone…"));
+        let _ = self.cmd.send(Cmd::UseHere);
+    }
+
+    /// Sortie de veille : la connexion se refait (`Cmd::Wake`).
+    fn woke(&mut self) {
+        self.dnd_changed();
+        if self.connected && !self.elsewhere {
+            self.set_footer(crate::i18n::tr("Connection lost, reconnecting…"));
+        }
+    }
+
+    /// Flux rétabli après une coupure : les lectures signalées pendant ce temps, peut-être
+    /// perdues, sont refaites.
+    pub fn back_online(&mut self, footer: &str) {
+        self.read_sent.clear();
+        self.set_footer(footer);
+        self.mark_read_looked_at();
+    }
+
+    /// Liste et conversations ouvertes redemandées au téléphone, comme à la connexion.
+    pub fn reloading(&mut self) {
+        self.live.clear();
+        self.read_sent.clear();
+        self.set_footer(crate::i18n::tr("Loading conversations…"));
+        self.reload_open_chats();
+    }
+
     fn menu_chosen(&mut self, id: &str) {
         match id {
             tray::MENU_OPEN => self.show_main(),
@@ -2964,6 +3110,10 @@ impl State {
                 self.update_clicked();
             }
             tray::MENU_READ_ALL => self.mark_all_read(),
+            tray::MENU_DND_HOUR => self.set_dnd(Local::now().timestamp() + 3600),
+            tray::MENU_DND_MORNING => self.set_dnd(next_morning(Local::now())),
+            tray::MENU_DND_ON => self.set_dnd(DND_FOREVER),
+            tray::MENU_DND_OFF => self.set_dnd(0),
             tray::MENU_QUIT => self.quit(),
             _ => {
                 if let Some(conv) = id.strip_prefix(tray::MENU_CONV) {
@@ -2990,12 +3140,17 @@ impl State {
 
     /// `force` : menu reconstruit même sans changement (langue).
     fn refresh_tray(&mut self, force: bool) {
+        let dnd = (self.settings.dnd_until != 0).then(|| match dnd_end(self.settings.dnd_until) {
+            Some(end) => crate::i18n::trf("Do not disturb until {}", &[&end]),
+            None => crate::i18n::tr("Do not disturb").to_string(),
+        });
         let Some(tray) = &mut self.tray else { return };
         let unread = self.convs.iter().filter(|c| c.unread).count();
         tray.set_look(
             self.settings.monochrome_icon,
             self.settings.unread_dot && unread > 0,
             unread,
+            if self.elsewhere { Some(crate::i18n::tr("RCSTalk is paused")) } else { dnd.as_deref() },
         );
         // « Cacher expéditeur et contenu » : pas de noms dans le menu non plus.
         let recent = if self.settings.hide_notification_content { 0 } else { TRAY_RECENT };
@@ -3009,7 +3164,7 @@ impl State {
                 (c.id.clone(), label)
             })
             .collect();
-        tray.set_menu(entries, self.update.clone(), force);
+        tray.set_menu(entries, self.update.clone(), dnd, force);
     }
 
     // ------------------------------------------------------------ nouvelle version
@@ -3164,7 +3319,7 @@ impl State {
             }
             let Some(w) = &self.settings_win else { return };
             fill_prefs(&w.global::<Prefs>(), &self.settings, paired);
-            let _ = w.show();
+            show_window(w);
             win::bring_to_front(w.window());
         } else {
             fill_prefs(&self.main.global::<Prefs>(), &self.settings, paired);
@@ -3219,6 +3374,7 @@ impl State {
             self.apply_theme(true);
         }
         self.refresh_tray(lang_changed);
+        self.dnd_changed();
         if self.main.window().is_visible() {
             let hide = self.off_taskbar();
             win::set_in_taskbar(self.main.window(), !hide);
@@ -3249,6 +3405,33 @@ impl State {
     }
 }
 
+/// « Ne pas déranger » dans les Paramètres, avec sa fin s'il en a une.
+fn fill_dnd(p: &Prefs, st: &Settings) {
+    let on = st.dnd_until != 0;
+    let end = if on { dnd_end(st.dnd_until) } else { None };
+    p.set_do_not_disturb(on);
+    p.set_dnd_note(end.map(|end| crate::i18n::trf("Until {}", &[&end])).unwrap_or_default().into());
+}
+
+/// Heure de fin de « Ne pas déranger » (`None` : sans fin prévue).
+fn dnd_end(until: i64) -> Option<String> {
+    if until == DND_FOREVER {
+        return None;
+    }
+    Local.timestamp_opt(until, 0).single().map(|t| t.format("%H:%M").to_string())
+}
+
+/// Le prochain 8 h du matin après `now`, en secondes Unix.
+fn next_morning(now: chrono::DateTime<Local>) -> i64 {
+    let eight = chrono::NaiveTime::from_hms_opt(8, 0, 0).unwrap_or_default();
+    let mut day = now.date_naive();
+    if now.time() >= eight {
+        day = day.succ_opt().unwrap_or(day);
+    }
+    let at = day.and_time(eight).and_local_timezone(Local).earliest();
+    at.map_or(now.timestamp() + 8 * 3600, |t| t.timestamp())
+}
+
 fn fill_prefs(p: &Prefs, st: &Settings, paired: bool) {
     p.set_version(concat!("v", env!("CARGO_PKG_VERSION")).into());
     p.set_conversations_in_windows(st.conversations_in_windows);
@@ -3264,6 +3447,8 @@ fn fill_prefs(p: &Prefs, st: &Settings, paired: bool) {
     p.set_hide_notification_content(st.hide_notification_content);
     p.set_sound(st.sound);
     p.set_taskbar_flash(st.taskbar_flash);
+    p.set_quiet_fullscreen(st.quiet_fullscreen);
+    fill_dnd(p, st);
     p.set_check_updates(st.check_updates);
     p.set_paired(paired);
     p.set_confirm_unpair(false);
@@ -3285,6 +3470,12 @@ fn read_prefs(p: &Prefs, st: &mut Settings) {
     st.hide_notification_content = p.get_hide_notification_content();
     st.sound = p.get_sound();
     st.taskbar_flash = p.get_taskbar_flash();
+    st.quiet_fullscreen = p.get_quiet_fullscreen();
+    // Coché ou décoché ici ; sinon, une pause choisie dans le menu de l'icône garde sa fin.
+    let dnd = p.get_do_not_disturb();
+    if dnd != (st.dnd_until != 0) {
+        st.dnd_until = if dnd { DND_FOREVER } else { 0 };
+    }
     st.check_updates = p.get_check_updates();
     let i = (p.get_language().max(0) as usize).min(crate::i18n::LANGUAGES.len() - 1);
     st.language = crate::i18n::LANGUAGES[i].to_string();
@@ -4057,6 +4248,16 @@ mod tests {
         assert_eq!(list_code(&cut, &codes, 101 * min).map(|x| x.0).as_deref(), Some("482913"));
         codes.insert("c".to_string(), ("m1".to_string(), "111222".to_string(), 99 * min));
         assert_eq!(list_code(&cut, &codes, 101 * min), None);
+    }
+
+    #[test]
+    fn pause_jusqu_au_matin() {
+        let at = |d, h, m| Local.with_ymd_and_hms(2026, 12, d, h, m, 0).unwrap();
+        assert_eq!(next_morning(at(24, 22, 30)), at(25, 8, 0).timestamp());
+        assert_eq!(next_morning(at(25, 2, 0)), at(25, 8, 0).timestamp());
+        assert_eq!(next_morning(at(25, 8, 0)), at(26, 8, 0).timestamp());
+        assert_eq!(dnd_end(at(25, 8, 0).timestamp()).as_deref(), Some("08:00"));
+        assert_eq!(dnd_end(DND_FOREVER), None);
     }
 
     #[test]

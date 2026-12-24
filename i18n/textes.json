@@ -217,5 +217,19 @@
   {"en":"The reaction could not be sent: {}","fr":"La réaction n'a pas pu être envoyée : {}","es":"No se pudo enviar la reacción: {}"},
   {"en":"{}: folders cannot be sent.","fr":"{} : un dossier ne peut pas être envoyé.","es":"{}: no se pueden enviar carpetas."},
   {"en":"{}: file too large (more than {} MB).","fr":"{} : fichier trop gros (plus de {} Mo).","es":"{}: archivo demasiado grande (más de {} MB)."},
-  {"en":"{} files","fr":"{} fichiers","es":"{} archivos"}
+  {"en":"{} files","fr":"{} fichiers","es":"{} archivos"},
+  {"en":"Do not disturb","fr":"Ne pas déranger","es":"No molestar"},
+  {"en":"Do not disturb until {}","fr":"Ne pas déranger jusqu'à {}","es":"No molestar hasta las {}"},
+  {"en":"Until {}","fr":"Jusqu'à {}","es":"Hasta las {}"},
+  {"en":"For 1 hour","fr":"Pendant 1 heure","es":"Durante 1 hora"},
+  {"en":"Until 8 AM","fr":"Jusqu'à 8 h du matin","es":"Hasta las 8 de la mañana"},
+  {"en":"Until I turn it off","fr":"Jusqu'à ce que je le désactive","es":"Hasta que lo desactive"},
+  {"en":"No alerts in full screen","fr":"Pas d'alerte en plein écran","es":"Sin alertas en pantalla completa"},
+  {"en":"Mute alerts","fr":"Couper les alertes","es":"Silenciar las alertas"},
+  {"en":"Unmute alerts","fr":"Rétablir les alertes","es":"Reactivar las alertas"},
+  {"en":"Alerts muted","fr":"Alertes coupées","es":"Alertas silenciadas"},
+  {"en":"Messages is open elsewhere","fr":"Messages ouvert ailleurs","es":"Abierto en otro navegador"},
+  {"en":"Use here","fr":"Utiliser ici","es":"Usar aquí"},
+  {"en":"RCSTalk is paused","fr":"RCSTalk est en pause","es":"RCSTalk está en pausa"},
+  {"en":"Messages is open in another browser: new messages no longer arrive here.","fr":"Messages est ouvert dans un autre navigateur : les nouveaux messages n'arrivent plus ici.","es":"Mensajes está abierto en otro navegador: los mensajes nuevos ya no llegan aquí."}
 ]

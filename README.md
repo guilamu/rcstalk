@@ -2,7 +2,7 @@
 
 **A native, lightweight portable Windows client for your phone's SMS and RCS, in small windows inspired by Google Talk.**
 
-**Current version: v0.1.28** · [Download for Windows](https://github.com/guilamu/rcstalk/releases/latest) (portable .exe)
+**Current version: v0.1.29** · [Download for Windows](https://github.com/guilamu/rcstalk/releases/latest) (portable .exe)
 
 ![RCSTalk: conversation list, a conversation, a separate group window, a new conversation and an alert](captures/rcstalk.png)
 
@@ -60,6 +60,9 @@ and RCS:
 - **New conversation**: search your phone's contacts by name or number.
 - **Alerts** for new messages in the corner of the screen, with a reply box. They also
   play a sound and flash the taskbar, and each of these can be turned off.
+- **Quiet when you need it**: "Do not disturb" for an hour, until 8 AM or until you turn it off (icon
+  menu, Settings), no alerts while a program is full screen, and alerts muted for a single
+  conversation (right-click it in the list).
 - **Notification area icon** with an unread badge. Its menu lists recent conversations
   and has a "Mark all as read" command. RCSTalk can start with Windows, hidden near the
   clock. The main window can also stay out of the taskbar: minimizing it then hides it,
@@ -145,6 +148,30 @@ rcstalk --demo [--dark] [--no-taskbar] [--shots <folder>]
 ```
 
 ## Changelog
+
+### 0.1.29 (2026-12-24)
+
+**Added**
+
+- "Do not disturb", in the menu of the icon near the clock (for 1 hour, until 8 AM, or until you turn it off)
+  and in Settings. No alert, sound or flashing meanwhile; messages still arrive in the list.
+- No alerts while a program is full screen. You can turn this off in Settings.
+- Right-click a conversation in the list to mute its alerts. This only affects RCSTalk, not your phone.
+- When Messages is opened in another browser, RCSTalk says so and shows a "Use here" button. New messages
+  no longer reach RCSTalk until you click it or send something from RCSTalk.
+
+**Changed**
+
+- RCSTalk no longer takes the connection back from the other browser by itself.
+- After the PC wakes up, RCSTalk reconnects within seconds and reloads the list and the open
+  conversations. It also reloads them after a connection loss of more than a minute.
+
+**Fixed**
+
+- The window could freeze on its last image when Settings was opened soon after launch, for example with
+  "Loading conversations…" still at the bottom. RCSTalk kept running behind it.
+- "Connection lost" could stay at the bottom of the list after a short interruption.
+- A conversation read during an interruption could stay unread on the phone.
 
 ### 0.1.28 (2026-12-24)
 

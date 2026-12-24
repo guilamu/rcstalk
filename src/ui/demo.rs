@@ -192,6 +192,16 @@ pub fn start(shots: Option<PathBuf>, video: Option<PathBuf>) {
         Box::new(|s, d| {
             shot(s.main.window(), d, "update-failed");
             s.dismiss_update();
+            // Messages ouvert ailleurs, conversation sans alerte ; pas d'alerte à l'écran.
+            s.set_dnd(DND_FOREVER);
+            s.set_elsewhere(true);
+            s.toggle_mute("climbing");
+        }),
+        Box::new(|s, d| {
+            shot(s.main.window(), d, "paused");
+            s.set_elsewhere(false);
+            s.toggle_mute("climbing");
+            s.set_dnd(0);
             s.settings.conversations_in_windows = true;
             s.open_chat("climbing");
             if let Some(Chat { view: View::Window(w), .. }) = s.chats.get("climbing") {

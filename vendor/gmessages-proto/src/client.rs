@@ -98,8 +98,16 @@ impl Client {
     }
 
     /// Takes the active role again (after an [`Alert::is_browser_inactive`] alert).
+    /// [`Event::Active`](crate::Event::Active) follows.
     pub async fn activate(&self) -> Result<()> {
-        self.relay.activate().await
+        self.relay.take_over().await
+    }
+
+    /// Whether another browser holds the active role
+    /// ([`Alert::BrowserInactive`](crate::Alert::BrowserInactive)). The client then stays
+    /// passive, across reconnections too, until [`activate`](Self::activate).
+    pub fn is_passive(&self) -> bool {
+        self.relay.is_passive()
     }
 
     /// Drops the event stream and reconnects with a new stream id (and a new activation).

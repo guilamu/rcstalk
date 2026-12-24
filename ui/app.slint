@@ -7,6 +7,8 @@ export struct ConvItem {
     preview: string,
     time: string,
     unread: bool,
+    // Alertes coupées pour cette conversation.
+    muted: bool,
     typing: bool,
     // Code à usage unique du dernier message reçu (vide : pas de bouton).
     code: string,
@@ -109,6 +111,10 @@ export global Prefs {
     in-out property <bool> hide-notification-content;
     in-out property <bool> sound;
     in-out property <bool> taskbar-flash;
+    // « Ne pas déranger », et « Jusqu'à 08:00 » s'il a une fin.
+    in-out property <bool> do-not-disturb;
+    in property <string> dnd-note;
+    in-out property <bool> quiet-fullscreen;
     in-out property <bool> check-updates;
     // Numéro de version, affiché au bas des Paramètres.
     in property <string> version;
@@ -119,6 +125,12 @@ export global Prefs {
     in-out property <int> theme;
     callback changed();
     callback unpair();
+}
+
+// Google Messages ouvert dans un autre navigateur : les messages n'arrivent plus dans RCSTalk.
+export global Takeover {
+    in property <bool> active;
+    callback use-here();
 }
 
 global Theme {
@@ -682,6 +694,7 @@ component ConvRow inherits Rectangle {
     callback copy-code(string);
     callback mark-read();
     callback copy-number();
+    callback toggle-mute();
     height: 56px;
     ContextMenuArea {
         width: 100%;
@@ -691,6 +704,10 @@ component ConvRow inherits Rectangle {
                 title: @tr("Mark as read");
                 enabled: root.item.unread;
                 activated => { root.mark-read(); }
+            }
+            MenuItem {
+                title: root.item.muted ? @tr("Unmute alerts") : @tr("Mute alerts");
+                activated => { root.toggle-mute(); }
             }
             if root.item.number != "": MenuItem {
                 title: @tr("Copy number");
@@ -737,6 +754,17 @@ component ConvRow inherits Rectangle {
                         font-weight: root.item.unread ? 700 : 400;
                         overflow: elide;
                         horizontal-stretch: 1;
+                    }
+                    if root.item.muted: VerticalLayout {
+                        alignment: center;
+                        Image {
+                            source: @image-url("icons/muted.svg");
+                            width: 14px;
+                            height: 14px;
+                            colorize: Theme.muted;
+                            accessible-role: image;
+                            accessible-label: @tr("Alerts muted");
+                        }
                     }
                     Text {
                         text: root.item.time;
@@ -984,6 +1012,61 @@ component Quote inherits Rectangle {
     }
 }
 
+// Bouton plein pour une ligne de 36 px : 6 px de marge au-dessus et au-dessous (le Button fluent
+// fait 32 px et la remplit).
+component SmallButton inherits Rectangle {
+    in property <string> text;
+    callback clicked();
+    width: label.preferred-width + 20px;
+    height: 24px;
+    border-radius: 4px;
+    background: touch.pressed ? Palette.accent-background.with-alpha(0.8)
+        : touch.has-hover ? Palette.accent-background.with-alpha(0.9)
+        : Palette.accent-background;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { root.clicked(); }
+    label := Text {
+        width: parent.width;
+        height: parent.height;
+        text: root.text;
+        font-size: 12px;
+        color: Palette.accent-foreground;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    touch := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+// Messages ouvert ailleurs : même ligne que celle d'une nouvelle version.
+component TakeoverBar inherits Rectangle {
+    height: 36px;
+    background: Palette.accent-background.with-alpha(0.15);
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 8px;
+        padding-top: 2px;
+        padding-bottom: 2px;
+        spacing: 8px;
+        Text {
+            text: @tr("Messages is open elsewhere");
+            font-size: 13px;
+            overflow: elide;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+        }
+        VerticalLayout {
+            alignment: center;
+            SmallButton {
+                text: @tr("Use here");
+                clicked => { Takeover.use-here(); }
+            }
+        }
+    }
+}
+
 // Une conversation : dans sa propre fenêtre ou à la place de la liste.
 component ChatPane inherits Rectangle {
     in property <string> name;
@@ -1187,6 +1270,7 @@ component ChatPane inherits Rectangle {
                 clicked => { root.pinned = !root.pinned; }
             }
         }
+        if Takeover.active: TakeoverBar { }
         if root.searching: VerticalLayout {
             HorizontalLayout {
                 padding-left: 8px;
@@ -2037,6 +2121,11 @@ component SettingsPane inherits Rectangle {
                         text: @tr("Notifications");
                     }
                     PrefCheck {
+                        text: @tr("Do not disturb");
+                        note: Prefs.dnd-note;
+                        checked <=> Prefs.do-not-disturb;
+                    }
+                    PrefCheck {
                         text: @tr("Show an on-screen alert");
                         checked <=> Prefs.popup-enabled;
                     }
@@ -2072,6 +2161,10 @@ component SettingsPane inherits Rectangle {
                     PrefCheck {
                         text: @tr("Flash in the taskbar");
                         checked <=> Prefs.taskbar-flash;
+                    }
+                    PrefCheck {
+                        text: @tr("No alerts in full screen");
+                        checked <=> Prefs.quiet-fullscreen;
                     }
                 }
 
@@ -2120,34 +2213,6 @@ component SettingsPane inherits Rectangle {
                 }
             }
         }
-    }
-}
-
-// Bouton plein pour une ligne de 36 px : 6 px de marge au-dessus et au-dessous (le Button fluent
-// fait 32 px et la remplit).
-component SmallButton inherits Rectangle {
-    in property <string> text;
-    callback clicked();
-    width: label.preferred-width + 20px;
-    height: 24px;
-    border-radius: 4px;
-    background: touch.pressed ? Palette.accent-background.with-alpha(0.8)
-        : touch.has-hover ? Palette.accent-background.with-alpha(0.9)
-        : Palette.accent-background;
-    accessible-role: button;
-    accessible-label: root.text;
-    accessible-action-default => { root.clicked(); }
-    label := Text {
-        width: parent.width;
-        height: parent.height;
-        text: root.text;
-        font-size: 12px;
-        color: Palette.accent-foreground;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-    }
-    touch := TouchArea {
-        clicked => { root.clicked(); }
     }
 }
 
@@ -2271,6 +2336,7 @@ export component MainWindow inherits Window {
     // Code copié depuis la liste : (conversation, code).
     callback copy-list-code(string, string);
     callback mark-read(string);
+    callback toggle-mute(string);
     // Transfert d'un message : la liste sert à choisir la conversation.
     in property <bool> forwarding;
     in property <string> forward-text;
@@ -2481,6 +2547,7 @@ export component MainWindow inherits Window {
                     }
                 }
             }
+            if Takeover.active: TakeoverBar { }
             if root.update-version != "": UpdateBar {
                 version: root.update-version;
                 step: root.update-step;
@@ -2501,6 +2568,7 @@ export component MainWindow inherits Window {
                     detach(pin) => { root.detach-conversation(c.id, pin); }
                     copy-code(code) => { root.copy-list-code(c.id, code); }
                     mark-read => { root.mark-read(c.id); }
+                    toggle-mute => { root.toggle-mute(c.id); }
                     copy-number => { root.copy-code(c.number); }
                 }
             }

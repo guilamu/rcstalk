@@ -1,6 +1,6 @@
 //! Réglages, gardés dans `%APPDATA%\RCSTalk\settings.json` (rien de secret).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -21,6 +21,9 @@ pub struct PinnedChat {
     pub geometry: Geometry,
     pub open: bool,
 }
+
+/// `Settings::dnd_until` sans fin prévue.
+pub const DND_FOREVER: i64 = i64::MAX;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -53,6 +56,13 @@ pub struct Settings {
     pub sound: bool,
     /// Clignotement dans la barre des tâches à la réception d'un message.
     pub taskbar_flash: bool,
+    /// « Ne pas déranger » jusqu'à cette heure (secondes Unix) ; 0 : non, `DND_FOREVER` :
+    /// jusqu'à ce qu'on l'arrête.
+    pub dnd_until: i64,
+    /// Pas d'alerte pendant qu'un programme est en plein écran.
+    pub quiet_fullscreen: bool,
+    /// Conversations sans alerte, par identifiant.
+    pub muted_chats: BTreeSet<String>,
     /// Position et taille de la fenêtre principale.
     pub main_window: Option<Geometry>,
     /// Taille des fenêtres de conversation.
@@ -86,6 +96,9 @@ impl Default for Settings {
             hide_notification_content: false,
             sound: true,
             taskbar_flash: true,
+            dnd_until: 0,
+            quiet_fullscreen: true,
+            muted_chats: BTreeSet::new(),
             main_window: None,
             chat_window: None,
             seen_tray_hint: false,

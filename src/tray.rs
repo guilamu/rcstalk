@@ -1,7 +1,7 @@
 //! Icône près de l'horloge : celle de l'application (couleur ou blanche), pastille des
 //! non-lus, menu des conversations récentes.
 
-use tray_icon::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tray_icon::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 
 pub const MENU_OPEN: &str = "ouvrir";
@@ -9,6 +9,11 @@ pub const MENU_SETTINGS: &str = "parametres";
 pub const MENU_QUIT: &str = "quitter";
 pub const MENU_UPDATE: &str = "mise-a-jour";
 pub const MENU_READ_ALL: &str = "tout-lu";
+/// « Ne pas déranger » : une heure, jusqu'au matin, sans fin prévue, arrêt.
+pub const MENU_DND_HOUR: &str = "silence-heure";
+pub const MENU_DND_MORNING: &str = "silence-matin";
+pub const MENU_DND_ON: &str = "silence";
+pub const MENU_DND_OFF: &str = "silence-fin";
 /// Préfixe des entrées de conversation, suivi de l'identifiant.
 pub const MENU_CONV: &str = "conv:";
 
@@ -18,6 +23,8 @@ pub struct Tray {
     entries: Vec<(String, String)>,
     /// Nouvelle version annoncée dans le menu.
     update: Option<String>,
+    /// « Ne pas déranger » en cours : le libellé du menu.
+    dnd: Option<String>,
     /// Info-bulle affichée (Windows n'est appelé que si elle change).
     tip: String,
 }
@@ -94,23 +101,28 @@ impl Tray {
             look: (monochrome, dot),
             entries: Vec::new(),
             update: None,
+            dnd: None,
             tip: String::new(),
         };
-        t.set_menu(Vec::new(), None, true);
+        t.set_menu(Vec::new(), None, None, true);
         Some(t)
     }
 
-    /// Change l'icône si l'aspect a changé.
-    pub fn set_look(&mut self, monochrome: bool, dot: bool, unread: usize) {
+    /// Change l'icône si l'aspect a changé. `note` : seconde ligne de l'info-bulle.
+    pub fn set_look(&mut self, monochrome: bool, dot: bool, unread: usize, note: Option<&str>) {
         if self.look != (monochrome, dot) {
             self.look = (monochrome, dot);
             let _ = self.icon.set_icon(Some(draw(monochrome, dot)));
         }
-        let tip = match unread {
+        let mut tip = match unread {
             0 => "RCSTalk".to_string(),
             1 => crate::i18n::tr("RCSTalk: 1 unread conversation").to_string(),
             n => crate::i18n::trf("RCSTalk: {} unread conversations", &[&n]),
         };
+        if let Some(note) = note {
+            tip.push('\n');
+            tip.push_str(note);
+        }
         if tip != self.tip {
             let _ = self.icon.set_tooltip(Some(tip.as_str()));
             self.tip = tip;
@@ -118,8 +130,9 @@ impl Tray {
     }
 
     /// Menu : nouvelle version s'il y en a une, ouvrir, conversations récentes (id, libellé), paramètres, quitter.
-    pub fn set_menu(&mut self, entries: Vec<(String, String)>, update: Option<String>, force: bool) {
-        if !force && entries == self.entries && update == self.update {
+    /// `dnd` : libellé de « Ne pas déranger » s'il est en cours (un clic l'arrête).
+    pub fn set_menu(&mut self, entries: Vec<(String, String)>, update: Option<String>, dnd: Option<String>, force: bool) {
+        if !force && entries == self.entries && update == self.update && dnd == self.dnd {
             return;
         }
         let menu = Menu::new();
@@ -138,12 +151,22 @@ impl Tray {
             }
         }
         let _ = menu.append(&PredefinedMenuItem::separator());
+        if let Some(label) = &dnd {
+            let _ = menu.append(&CheckMenuItem::with_id(MENU_DND_OFF, label, true, true, None));
+        } else {
+            let sub = Submenu::new(crate::i18n::tr("Do not disturb"), true);
+            let _ = sub.append(&MenuItem::with_id(MENU_DND_HOUR, crate::i18n::tr("For 1 hour"), true, None));
+            let _ = sub.append(&MenuItem::with_id(MENU_DND_MORNING, crate::i18n::tr("Until 8 AM"), true, None));
+            let _ = sub.append(&MenuItem::with_id(MENU_DND_ON, crate::i18n::tr("Until I turn it off"), true, None));
+            let _ = menu.append(&sub);
+        }
         let _ = menu.append(&MenuItem::with_id(MENU_READ_ALL, crate::i18n::tr("Mark all as read"), true, None));
         let _ = menu.append(&MenuItem::with_id(MENU_SETTINGS, crate::i18n::tr("Settings…"), true, None));
         let _ = menu.append(&MenuItem::with_id(MENU_QUIT, crate::i18n::tr("Quit"), true, None));
         self.icon.set_menu(Some(Box::new(menu)));
         self.entries = entries;
         self.update = update;
+        self.dnd = dnd;
     }
 }
 

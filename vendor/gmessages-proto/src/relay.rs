@@ -130,6 +130,9 @@ struct State {
     stream_id: String,
     active_session_id: String,
     activated_stream: Option<String>,
+    /// Another browser holds the active role: nothing takes it back by itself
+    /// (see [`Relay::take_over`]).
+    passive: bool,
     backlog_remaining: u32,
     dedup: VecDeque<(String, [u8; 32])>,
     last_phone_activity: Instant,
@@ -188,6 +191,7 @@ impl Relay {
                 stream_id: Uuid::new_v4().to_string(),
                 active_session_id: String::new(),
                 activated_stream: None,
+                passive: false,
                 backlog_remaining: 0,
                 dedup: VecDeque::new(),
                 last_phone_activity: Instant::now(),
@@ -347,7 +351,9 @@ impl Relay {
                 let needs_activation = self.st().activated_stream.as_deref() != Some(&stream_id);
                 if needs_activation {
                     tokio::spawn(self.clone().activation_task(stream_id.clone()));
-                } else if was_down.is_some_and(|t| t.elapsed() > Duration::from_secs(60)) {
+                } else if was_down.is_some_and(|t| t.elapsed() > Duration::from_secs(60))
+                    && !self.is_passive()
+                {
                     let me = self.clone();
                     tokio::spawn(async move {
                         if let Err(e) = me.catch_up().await {
@@ -573,7 +579,8 @@ impl Relay {
         let key = (thing, sha256(plain));
         {
             let mut st = self.st();
-            if st.dedup.contains(&key) {
+            // Alerts are the same bytes every time: a repeated one is not a duplicate.
+            if up.alert.is_none() && st.dedup.contains(&key) {
                 trace!("duplicate update dropped");
                 return;
             }
@@ -611,6 +618,11 @@ impl Relay {
             let alert = types::Alert::from(a.alert);
             if alert.is_browser_inactive() {
                 info!(?alert, "this browser session became inactive");
+            }
+            match alert {
+                types::Alert::BrowserInactive => self.st().passive = true,
+                types::Alert::BrowserActive => self.st().passive = false,
+                _ => {}
             }
             self.emit(Event::Alert(alert));
         }
@@ -863,7 +875,7 @@ impl Relay {
         if !self.sleep(Duration::from_secs(1)).await {
             return;
         }
-        if self.st().stream_id != stream_id {
+        if self.st().stream_id != stream_id || self.is_passive() {
             return;
         }
         if let Err(e) = self.activate().await {
@@ -887,6 +899,26 @@ impl Relay {
         o.request_id = Some(id);
         o.ttl = Ttl::Absent;
         self.call(action::UPDATES, None, o).await.map(|_| ())
+    }
+
+    /// Whether another browser took the active role.
+    pub fn is_passive(&self) -> bool {
+        self.st().passive
+    }
+
+    /// Takes the active role, even from another browser.
+    pub async fn take_over(self: &Arc<Self>) -> Result<()> {
+        self.activate().await?;
+        {
+            let mut st = self.st();
+            st.passive = false;
+            let stream_id = st.stream_id.clone();
+            st.activated_stream = Some(stream_id);
+        }
+        self.activated.send_replace(true);
+        self.emit(Event::Active);
+        self.connect_ping.notify_one();
+        Ok(())
     }
 
     /// Catch-up: action 16 with the current active session id.
@@ -953,6 +985,22 @@ impl Relay {
             }
             let activated = self.st().activated_stream.is_some();
             if !activated {
+                delay = MINUTE;
+                continue;
+            }
+            if self.is_passive() {
+                // No ping, catch-up or activation: they could take the role back.
+                missed = 0;
+                reported = false;
+                self.st().missed_pings = 0;
+                match self.conn.ensure_token(false).await {
+                    Err(Error::SessionGone(m)) => {
+                        self.fatal(LogoutReason::CredentialsRejected(m));
+                        return;
+                    }
+                    Err(e) => debug!(%e, "token refresh failed"),
+                    Ok(()) => {}
+                }
                 delay = MINUTE;
                 continue;
             }
@@ -1139,6 +1187,32 @@ mod tests {
             lock(&relay.acks).clone(),
             vec!["e1", "e2", "e3", "e4", "e5"]
         );
+    }
+
+    #[tokio::test]
+    async fn another_browser_takes_the_active_role() {
+        let (relay, mut rx, keys) = setup(false);
+        let alert = |kind: i32| {
+            let up = wire::Update {
+                alert: Some(wire::AlertWrap { alert: kind }),
+                ..Default::default()
+            };
+            wire::DataPayload {
+                request_id: Uuid::new_v4().to_string(),
+                action: action::UPDATES,
+                encrypted: keys.encrypt(&codec::to_binary(&up)),
+                ..Default::default()
+            }
+        };
+        // The same alert twice is not a duplicate; a timeout is not another browser.
+        for (id, kind, passive) in [("a1", 7, false), ("a2", 1, true), ("a3", 2, false), ("a4", 1, true)] {
+            relay.handle_item(&data_item(id, &alert(kind)));
+            match rx.try_recv().unwrap() {
+                Event::Alert(a) => assert_eq!(a.value(), kind),
+                e => panic!("unexpected {e:?}"),
+            }
+            assert_eq!(relay.is_passive(), passive, "alert {kind}");
+        }
     }
 
     #[tokio::test]
