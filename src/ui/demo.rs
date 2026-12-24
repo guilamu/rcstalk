@@ -49,7 +49,7 @@ pub fn spawn(mut rx: UnboundedReceiver<Cmd>) {
                     }
                 }
                 Cmd::LoadContacts => post(|s| s.add_contacts(contacts(), true)),
-                Cmd::Send { conv, text } => {
+                Cmd::Send { conv, text, .. } => {
                     let m = msg(&conv.id, &format!("sent-{}", Timestamp::now().as_micros()), ME, 0, 0, Some(&text), None);
                     let m = Message { timestamp: Timestamp::now(), ..m };
                     post(move |s| s.message_upserted(m, false));
@@ -129,8 +129,22 @@ pub fn start(shots: Option<PathBuf>, video: Option<PathBuf>) {
             s.hide_alert();
             s.update_available("9.9.9");
         }),
-        Box::new(|s, d| shot(s.main.window(), d, "update")),
-        Box::new(|s, _| {
+        Box::new(|s, d| {
+            shot(s.main.window(), d, "update");
+            s.update_clicked();
+            s.update_progress(42);
+        }),
+        Box::new(|s, d| {
+            shot(s.main.window(), d, "update-downloading");
+            s.update_step = UpdateStep::Ready;
+            s.show_update();
+        }),
+        Box::new(|s, d| {
+            shot(s.main.window(), d, "update-ready");
+            s.update_failed("");
+        }),
+        Box::new(|s, d| {
+            shot(s.main.window(), d, "update-failed");
             s.dismiss_update();
             s.settings.conversations_in_windows = true;
             s.open_chat("climbing");

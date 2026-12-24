@@ -13,7 +13,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use tray_icon::menu::MenuEvent;
 use tray_icon::{MouseButton, MouseButtonState, TrayIconEvent};
 
-use crate::backend::Cmd;
+use crate::backend::{self, Busy, Cmd};
 use crate::settings::{Geometry, PinnedChat, Settings};
 use crate::tray::{self, Tray};
 use crate::{media, updates, win};
@@ -349,6 +349,17 @@ impl Chat {
     }
 }
 
+/// Où en est la nouvelle version annoncée.
+#[derive(Clone, Copy, PartialEq)]
+enum UpdateStep {
+    Offered,
+    /// Pourcentage téléchargé.
+    Downloading(i32),
+    /// Téléchargée ; un message commencé ou un envoi a retardé le redémarrage.
+    Ready,
+    Failed,
+}
+
 pub struct State {
     main: MainWindow,
     cmd: UnboundedSender<Cmd>,
@@ -400,6 +411,7 @@ pub struct State {
     last_foreground: isize,
     /// Version plus récente publiée sur GitHub.
     update: Option<String>,
+    update_step: UpdateStep,
     /// Conversations épinglées ouvertes à la fermeture précédente : rouvertes dès que la
     /// liste les connaît.
     reopen: Vec<String>,
@@ -424,7 +436,8 @@ pub fn post(f: impl FnOnce(&mut State) + Send + 'static) {
     });
 }
 
-pub fn init(main: &MainWindow, cmd: UnboundedSender<Cmd>, settings: Settings) {
+/// `updated` : premier lancement après une mise à jour, la fenêtre se montre.
+pub fn init(main: &MainWindow, cmd: UnboundedSender<Cmd>, settings: Settings, updated: bool) {
     let conv_model = Rc::new(VecModel::default());
     main.set_conversations(ModelRc::from(conv_model.clone()));
     let contact_model = Rc::new(VecModel::default());
@@ -614,6 +627,9 @@ pub fn init(main: &MainWindow, cmd: UnboundedSender<Cmd>, settings: Settings) {
     main.on_open_update(|| {
         with(|s| s.open_update());
     });
+    main.on_install_update(|| {
+        with(|s| s.update_clicked());
+    });
     main.on_dismiss_update(|| {
         with(|s| s.dismiss_update());
     });
@@ -664,7 +680,7 @@ pub fn init(main: &MainWindow, cmd: UnboundedSender<Cmd>, settings: Settings) {
     } else {
         None
     };
-    let start_hidden = settings.tray_enabled && settings.start_in_tray && tray.is_some();
+    let start_hidden = !updated && settings.tray_enabled && settings.start_in_tray && tray.is_some();
     let reopen = settings
         .pinned_chats
         .iter()
@@ -702,6 +718,7 @@ pub fn init(main: &MainWindow, cmd: UnboundedSender<Cmd>, settings: Settings) {
             alert_timer: slint::Timer::default(),
             last_foreground: 0,
             update: None,
+            update_step: UpdateStep::Offered,
             reopen,
             list_codes: HashMap::new(),
             code_timer: slint::Timer::default(),
@@ -1457,6 +1474,7 @@ impl State {
         let _ = self.cmd.send(Cmd::Send {
             conv: chat.conv.clone(),
             text,
+            busy: Busy::start(),
         });
     }
 
@@ -1861,7 +1879,7 @@ impl State {
         chat.set_error(&self.main, "");
         let conv_id = conv_id.to_string();
         let cmd = if save {
-            Cmd::SaveMedia { conv_id, media: Box::new(m), parent: chat.parent(&self.main) }
+            Cmd::SaveMedia { conv_id, media: Box::new(m), parent: chat.parent(&self.main), busy: Busy::start() }
         } else {
             Cmd::OpenMedia { conv_id, media: Box::new(m) }
         };
@@ -1903,6 +1921,7 @@ impl State {
         let _ = self.cmd.send(Cmd::PickAndSend {
             conv: Box::new(chat.conv.clone()),
             parent: chat.parent(&self.main),
+            busy: Busy::start(),
         });
     }
 
@@ -2059,6 +2078,7 @@ impl State {
             width,
             height,
             rgba,
+            busy: Busy::start(),
         });
     }
 
@@ -2465,6 +2485,7 @@ impl State {
         let _ = self.cmd.send(Cmd::Send {
             conv,
             text: text.to_string(),
+            busy: Busy::start(),
         });
         if let Some(a) = &self.alert {
             a.set_draft("".into());
@@ -2492,7 +2513,10 @@ impl State {
         match id {
             tray::MENU_OPEN => self.show_main(),
             tray::MENU_SETTINGS => self.open_settings(),
-            tray::MENU_UPDATE => self.open_update(),
+            tray::MENU_UPDATE => {
+                self.show_main();
+                self.update_clicked();
+            }
             tray::MENU_READ_ALL => self.mark_all_read(),
             tray::MENU_QUIT => self.quit(),
             _ => {
@@ -2544,19 +2568,87 @@ impl State {
 
     // ------------------------------------------------------------ nouvelle version
 
-    /// GitHub annonce une version plus récente. Le réglage a pu être décoché entre-temps.
+    /// GitHub annonce une version plus récente. Le réglage a pu être décoché entre-temps ; une
+    /// version en cours d'installation passe d'abord.
     pub fn update_available(&mut self, version: &str) {
-        if self.settings.check_updates {
+        let installing = matches!(self.update_step, UpdateStep::Downloading(_) | UpdateStep::Ready);
+        if self.settings.check_updates && !installing {
             self.update = Some(version.to_string());
+            self.update_step = UpdateStep::Offered;
             self.show_update();
         }
     }
 
     /// Ligne en haut de la liste (sauf si elle a été fermée pour cette version) et menu.
     fn show_update(&mut self) {
-        let shown = self.update.as_deref().filter(|v| *v != self.settings.dismissed_update);
+        let offered = self.update_step == UpdateStep::Offered;
+        let shown = self.update.as_deref().filter(|v| !offered || *v != self.settings.dismissed_update);
+        let step = match self.update_step {
+            UpdateStep::Offered => "offered",
+            UpdateStep::Downloading(percent) => {
+                self.main.set_update_percent(percent);
+                "downloading"
+            }
+            UpdateStep::Ready => "ready",
+            UpdateStep::Failed => "failed",
+        };
+        self.main.set_update_step(step.into());
         self.main.set_update_version(shown.unwrap_or_default().into());
         self.refresh_tray(false);
+    }
+
+    /// Bouton de la ligne, ou menu de l'icône : télécharge la nouvelle version, puis RCSTalk
+    /// redémarre seul. Après un échec : sa page sur GitHub, pour la prendre à la main.
+    fn update_clicked(&mut self) {
+        let Some(version) = self.update.clone() else { return };
+        match self.update_step {
+            UpdateStep::Offered => {
+                self.update_step = UpdateStep::Downloading(0);
+                self.show_update();
+                updates::install(&version);
+            }
+            UpdateStep::Downloading(_) => {}
+            UpdateStep::Ready => self.restart_updated(),
+            UpdateStep::Failed => self.open_update(),
+        }
+    }
+
+    pub fn update_progress(&mut self, percent: i32) {
+        self.update_step = UpdateStep::Downloading(percent);
+        self.main.set_update_percent(percent);
+    }
+
+    /// La nouvelle version est prête : elle démarre, sauf si cela coupait quelque chose. Le
+    /// bouton « Redémarrer » attend alors.
+    pub fn update_ready(&mut self) {
+        self.update_step = UpdateStep::Ready;
+        if self.restart_would_lose() {
+            self.show_update();
+        } else {
+            self.restart_updated();
+        }
+    }
+
+    pub fn update_failed(&mut self, error: &str) {
+        updates::log_failure(error);
+        self.update_step = UpdateStep::Failed;
+        self.show_update();
+    }
+
+    fn restart_updated(&mut self) {
+        match updates::replace_and_start() {
+            Ok(()) => self.quit(),
+            Err(e) => self.update_failed(&e.to_string()),
+        }
+    }
+
+    /// Un envoi est en cours, ou un message est commencé quelque part.
+    fn restart_would_lose(&self) -> bool {
+        let written = |t: &str| !t.trim().is_empty();
+        backend::busy()
+            || self.drafts.values().any(|t| written(t))
+            || self.chats.values().any(|c| c.pending.is_some() || written(&c.draft(&self.main)))
+            || self.alert.as_ref().is_some_and(|a| a.window().is_visible() && written(&a.get_draft()))
     }
 
     fn open_update(&mut self) {
@@ -2569,6 +2661,7 @@ impl State {
         if let Some(v) = &self.update {
             self.settings.dismissed_update = v.clone();
             self.settings.save();
+            self.update_step = UpdateStep::Offered;
         }
         self.show_update();
     }
@@ -2650,7 +2743,8 @@ impl State {
             self.tray = None;
         }
         updates::set_enabled(self.settings.check_updates);
-        if !self.settings.check_updates {
+        // Une mise à jour déjà demandée va au bout.
+        if !self.settings.check_updates && matches!(self.update_step, UpdateStep::Offered | UpdateStep::Failed) {
             self.update = None;
             self.main.set_update_version("".into());
         }

@@ -12,7 +12,8 @@ WebView2, which is covered by
 
 From v0.1.5, RCSTalk also asks GitHub, shortly after it starts and then once a day, which version is
 the latest. GitHub sees your IP address and the name "RCSTalk", but no account, message or phone data.
-You can turn this off in Settings ("Check for updates"). GitHub's
+You can turn this off in Settings ("Check for updates"). From v0.1.26, the "Update" button downloads
+the new version from GitHub; nothing is downloaded until you click it. GitHub's
 [privacy statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement)
 applies.
 
@@ -23,6 +24,7 @@ If you click a link in a message, it opens in your default browser.
 - In `%APPDATA%\RCSTalk`: your settings, the session and the cached conversation list (both encrypted
   with Windows DPAPI), and a plain-text `session.log` that contains no messages, cookies or tokens.
 - In `%LOCALAPPDATA%\RCSTalk`: the browser profile of the Google sign-in window, including its cookies.
+  During an update, also the downloaded version, deleted afterwards.
 - In `%TEMP%\RCSTalk`: temporary copies of files you open from a conversation. From
   v0.1.4, they are deleted the next time RCSTalk starts.
 

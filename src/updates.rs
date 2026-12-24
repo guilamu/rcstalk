@@ -1,10 +1,16 @@
-//! Annonce des nouvelles versions : une demande à GitHub après le démarrage, puis une par
-//! jour. Rien n'est téléchargé ni installé ; seul le numéro de version est lu.
+//! Nouvelles versions : une demande à GitHub après le démarrage, puis une par jour, où seul
+//! le numéro de version est lu. Le bouton « Mettre à jour » télécharge le zip de cette
+//! version, met l'exécutable à la place de celui-ci et relance RCSTalk.
 
+use std::error::Error;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use tokio::sync::Notify;
+
+use crate::{backend, settings, ui, win};
 
 const RELEASES: &str = "https://github.com/guilamu/rcstalk/releases";
 /// Laisse d'abord la connexion au téléphone se faire.
@@ -12,6 +18,14 @@ const FIRST: Duration = Duration::from_secs(20);
 const EVERY: Duration = Duration::from_secs(24 * 3600);
 /// Après un échec (hors ligne, GitHub indisponible).
 const RETRY: Duration = Duration::from_secs(3600);
+/// Bien au-delà d'un zip de RCSTalk (8 Mo) : au-delà, le téléchargement s'arrête.
+const ZIP_MAX: usize = 100 << 20;
+
+/// Argument du lancement qui suit une mise à jour, avant le numéro de l'ancien processus.
+const ARG: &str = "--mis-a-jour";
+/// À côté de l'exécutable : la version téléchargée, puis l'ancienne.
+const NEW: &str = ".new";
+const OLD: &str = ".old";
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
 static CHANGED: Notify = Notify::const_new();
@@ -26,6 +40,9 @@ pub fn set_enabled(on: bool) {
 /// Tourne tant que RCSTalk est ouvert ; dort entre deux vérifications.
 pub async fn watch() {
     tokio::time::sleep(FIRST).await;
+    clear_files();
+    // Essai : la dernière version publiée est proposée même si elle n'est pas plus récente.
+    let test = std::env::var_os("RCSTALK_TEST_UPDATE").is_some();
     loop {
         // Un changement déjà signalé (lecture des réglages au démarrage) ne compte plus.
         let _ = tokio::time::timeout(Duration::ZERO, CHANGED.notified()).await;
@@ -35,9 +52,9 @@ pub async fn watch() {
         }
         let wait = match latest().await {
             Some(v) => {
-                if is_newer(v, current()) {
+                if test || is_newer(v, current()) {
                     let v = text(v);
-                    crate::ui::post(move |s| s.update_available(&v));
+                    ui::post(move |s| s.update_available(&v));
                 }
                 EVERY
             }
@@ -53,6 +70,146 @@ pub async fn watch() {
 /// Page d'une version. L'adresse est refaite ici, jamais reprise de la réponse de GitHub.
 pub fn page(version: &str) -> Option<String> {
     parse(version).map(|v| format!("{RELEASES}/tag/v{}", text(v)))
+}
+
+/// Télécharge la version (dans un fil à part) et la pose à côté de l'exécutable, sans y
+/// toucher. L'interface choisit ensuite le moment de `replace_and_start`.
+pub fn install(version: &str) {
+    // Démonstration : ni réseau, ni fichier.
+    let Some(v) = parse(version).filter(|_| !settings::demo()) else { return };
+    std::thread::spawn(move || match prepare(v) {
+        Ok(()) => ui::post(|s| s.update_ready()),
+        Err(e) => {
+            let e = e.to_string();
+            ui::post(move |s| s.update_failed(&e));
+        }
+    });
+}
+
+fn prepare(v: Version) -> Result<(), Box<dyn Error>> {
+    let exe = std::env::current_exe()?;
+    let dir = work_dir().ok_or("no local application data folder")?;
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+    let zip = rt.block_on(download(v))?;
+    unpack(&zip, &dir, &exe)
+}
+
+/// Le zip publié par `.github/workflows/release.yml`.
+fn archive(v: Version) -> String {
+    let v = text(v);
+    format!("{RELEASES}/download/v{v}/rcstalk-{v}-windows-x64.zip")
+}
+
+async fn download(v: Version) -> Result<Vec<u8>, Box<dyn Error>> {
+    let client = reqwest::Client::builder()
+        .user_agent("RCSTalk")
+        .https_only(true)
+        .connect_timeout(Duration::from_secs(20))
+        .read_timeout(Duration::from_secs(30))
+        .build()?;
+    let mut r = client.get(archive(v)).send().await?.error_for_status()?;
+    let total = r.content_length().unwrap_or(0);
+    let mut zip = Vec::new();
+    let mut shown = 0;
+    while let Some(chunk) = r.chunk().await? {
+        if zip.len() + chunk.len() > ZIP_MAX {
+            return Err("download too large".into());
+        }
+        zip.extend_from_slice(&chunk);
+        let percent = (zip.len() as u64 * 100).checked_div(total).unwrap_or(0).min(100) as i32;
+        if percent != shown {
+            shown = percent;
+            ui::post(move |s| s.update_progress(percent));
+        }
+    }
+    Ok(zip)
+}
+
+/// Dossier de travail du téléchargement, effacé ensuite.
+fn work_dir() -> Option<PathBuf> {
+    dirs::data_local_dir().map(|d| d.join("RCSTalk").join("update"))
+}
+
+/// Le `tar.exe` de Windows (depuis Windows 10 1803) lit les zips et en vérifie les sommes de
+/// contrôle. Lancé dans le dossier de travail, sans fenêtre de console.
+fn tar(dir: &Path) -> Command {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let windows = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+    let mut c = Command::new(Path::new(&windows).join(r"System32\tar.exe"));
+    c.current_dir(dir).creation_flags(CREATE_NO_WINDOW);
+    c
+}
+
+/// Extrait l'exécutable du zip dans `dir`, puis le copie à côté de `exe`. Échoue donc ici, avant
+/// tout remplacement, si le zip est abîmé ou si le dossier de RCSTalk est protégé.
+fn unpack(zip: &[u8], dir: &Path, exe: &Path) -> Result<(), Box<dyn Error>> {
+    std::fs::create_dir_all(dir)?;
+    std::fs::write(dir.join("update.zip"), zip)?;
+    let out = tar(dir).args(["-xf", "update.zip", "rcstalk.exe"]).output()?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().into());
+    }
+    std::fs::copy(dir.join("rcstalk.exe"), beside(exe, NEW))?;
+    let _ = std::fs::remove_dir_all(dir);
+    Ok(())
+}
+
+/// « rcstalk.exe » → « rcstalk.exe.new ».
+fn beside(exe: &Path, suffix: &str) -> PathBuf {
+    let mut p = exe.as_os_str().to_owned();
+    p.push(suffix);
+    p.into()
+}
+
+/// Met la version téléchargée à la place de l'exécutable. Windows laisse renommer un programme
+/// en marche, pas l'effacer : l'ancien l'est au lancement suivant. Un échec le remet en place.
+fn swap(exe: &Path) -> std::io::Result<()> {
+    let old = beside(exe, OLD);
+    std::fs::rename(exe, &old)?;
+    std::fs::rename(beside(exe, NEW), exe).inspect_err(|_| {
+        let _ = std::fs::rename(&old, exe);
+    })
+}
+
+/// Remplace l'exécutable et lance la nouvelle version, qui attend la fin de ce processus.
+/// L'appelant n'a plus qu'à quitter.
+pub fn replace_and_start() -> std::io::Result<()> {
+    let exe = std::env::current_exe()?;
+    swap(&exe)?;
+    let started = Command::new(&exe).arg(ARG).arg(std::process::id().to_string()).spawn();
+    started.map(|_| ()).inspect_err(|_| {
+        let _ = std::fs::rename(&exe, beside(&exe, NEW));
+        let _ = std::fs::rename(beside(&exe, OLD), &exe);
+    })
+}
+
+/// Au lancement : après une mise à jour, laisse d'abord finir l'ancienne version (réglages
+/// enregistrés, une seule instance à la fois). Vrai après une mise à jour.
+pub fn wait_for_previous() -> bool {
+    let pid: Option<u32> = std::env::args().skip_while(|a| a != ARG).nth(1).and_then(|p| p.parse().ok());
+    if let Some(pid) = pid {
+        win::wait_for_exit(pid, 30_000);
+    }
+    pid.is_some()
+}
+
+/// Restes d'une mise à jour, finie ou non.
+fn clear_files() {
+    if let Ok(exe) = std::env::current_exe() {
+        let _ = std::fs::remove_file(beside(&exe, OLD));
+        let _ = std::fs::remove_file(beside(&exe, NEW));
+    }
+    if let Some(dir) = work_dir() {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+/// Garde la raison d'un échec : l'exécutable n'a pas de console.
+pub fn log_failure(error: &str) {
+    if !settings::demo() {
+        backend::log_session(&format!("update failed: {error}"));
+    }
 }
 
 type Version = (u32, u32, u32);
@@ -119,6 +276,40 @@ mod tests {
         assert_eq!(version_in("https://github.com/guilamu/rcstalk/releases"), None);
         assert_eq!(page("0.1.5").as_deref(), Some("https://github.com/guilamu/rcstalk/releases/tag/v0.1.5"));
         assert_eq!(page("0.1.5?x"), None);
+        assert_eq!(
+            archive((0, 1, 25)),
+            "https://github.com/guilamu/rcstalk/releases/download/v0.1.25/rcstalk-0.1.25-windows-x64.zip"
+        );
+    }
+
+    /// Du zip reçu à l'exécutable remplacé, avec de faux fichiers.
+    #[test]
+    fn remplacement() {
+        let dir = std::env::temp_dir().join(format!("rcstalk-test-{}", std::process::id()));
+        let (work, app) = (dir.join("work"), dir.join("Été 2026"));
+        std::fs::create_dir_all(&app).unwrap();
+        std::fs::write(dir.join("rcstalk.exe"), "nouveau").unwrap();
+        assert!(tar(&dir).args(["-a", "-cf", "source.zip", "rcstalk.exe"]).status().unwrap().success());
+        let zip = std::fs::read(dir.join("source.zip")).unwrap();
+        // L'exécutable a pu être renommé.
+        let exe = app.join("Messagerie d'été.exe");
+        std::fs::write(&exe, "ancien").unwrap();
+        let read = |p: &Path| std::fs::read_to_string(p).unwrap();
+
+        // Zip coupé : refusé, rien n'est posé à côté de l'exécutable, qui reste en place.
+        assert!(unpack(&zip[..zip.len() / 2], &work, &exe).is_err());
+        assert!(!beside(&exe, NEW).exists());
+        assert!(swap(&exe).is_err());
+        assert_eq!(read(&exe), "ancien");
+
+        unpack(&zip, &work, &exe).unwrap();
+        assert_eq!(read(&exe), "ancien");
+        assert!(!work.exists());
+        swap(&exe).unwrap();
+        assert_eq!(read(&exe), "nouveau");
+        assert_eq!(read(&beside(&exe, OLD)), "ancien");
+        assert!(!beside(&exe, NEW).exists());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// Demande réelle à GitHub : `cargo test -- --ignored`.
@@ -128,5 +319,11 @@ mod tests {
         let v = latest().await.expect("réponse de GitHub");
         println!("dernière version : {}", text(v));
         assert!(v >= (0, 1, 3));
+        // Son zip se télécharge et contient bien l'exécutable.
+        let dir = std::env::temp_dir().join(format!("rcstalk-test-zip-{}", std::process::id()));
+        let exe = dir.join("rcstalk.exe");
+        unpack(&download(v).await.expect("zip"), &dir.join("work"), &exe).expect("exécutable");
+        assert!(std::fs::metadata(beside(&exe, NEW)).unwrap().len() > 5 << 20);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

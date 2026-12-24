@@ -1597,7 +1597,7 @@ component SettingsPane inherits Rectangle {
                 Separator { }
                 PrefCheck {
                     text: @tr("Check for updates");
-                    note: @tr("Once a day, on GitHub. Nothing is installed.");
+                    note: @tr("Once a day, on GitHub. Nothing is installed without a click.");
                     checked <=> Prefs.check-updates;
                 }
                 Muted {
@@ -1608,26 +1608,38 @@ component SettingsPane inherits Rectangle {
     }
 }
 
-// Nouvelle version : un clic ouvre sa page, la croix cache la ligne jusqu'à la suivante.
+// Nouvelle version : le bouton l'installe, un clic sur le texte ouvre sa page, la croix cache
+// la ligne jusqu'à la suivante.
 component UpdateBar inherits Rectangle {
     in property <string> version;
+    // "offered", "downloading", "ready" (le redémarrage attend un clic), "failed"
+    in property <string> step;
+    // Pourcentage téléchargé.
+    in property <int> progress;
     callback open();
+    callback install();
     callback dismiss();
+    // Fixe : ni bouton ni croix pendant le téléchargement.
+    height: 36px;
     background: touch.has-hover ? Palette.accent-background.with-alpha(0.25) : Palette.accent-background.with-alpha(0.15);
     HorizontalLayout {
         padding-left: 12px;
         padding-right: 8px;
         padding-top: 2px;
         padding-bottom: 2px;
+        spacing: 4px;
         Rectangle {
             horizontal-stretch: 1;
             accessible-role: button;
-            accessible-label: label.text;
+            accessible-label: root.step == "offered" ? @tr("Version {} is available", root.version) : label.text;
             accessible-action-default => { root.open(); }
             label := Text {
                 width: 100%;
                 height: 100%;
-                text: @tr("Version {} is available", root.version);
+                text: root.step == "downloading" ? @tr("Downloading… {}%", root.progress)
+                    : root.step == "ready" ? @tr("Version {} is ready", root.version)
+                    : root.step == "failed" ? @tr("Update failed")
+                    : @tr("Version {}", root.version);
                 font-size: 13px;
                 overflow: elide;
                 vertical-alignment: center;
@@ -1637,7 +1649,14 @@ component UpdateBar inherits Rectangle {
                 clicked => { root.open(); }
             }
         }
-        IconButton {
+        if root.step != "downloading": Button {
+            text: root.step == "ready" ? @tr("Restart")
+                : root.step == "failed" ? @tr("Download")
+                : @tr("Update");
+            primary: true;
+            clicked => { root.install(); }
+        }
+        if root.step == "offered" || root.step == "failed": IconButton {
             icon: @image-url("icons/close.svg");
             label: @tr("Close");
             icon-size: 12px;
@@ -1717,6 +1736,8 @@ export component MainWindow inherits Window {
     in-out property <string> filter;
     // Nouvelle version annoncée en haut de la liste ("" : aucune).
     in property <string> update-version;
+    in property <string> update-step: "offered";
+    in property <int> update-percent;
 
     // Conversation affichée dans la fenêtre principale.
     in property <string> chat-name;
@@ -1775,6 +1796,7 @@ export component MainWindow inherits Window {
     callback back-to-list();
     callback open-settings();
     callback open-update();
+    callback install-update();
     callback dismiss-update();
 
     VerticalLayout {
@@ -1902,7 +1924,10 @@ export component MainWindow inherits Window {
             }
             if root.update-version != "": UpdateBar {
                 version: root.update-version;
+                step: root.update-step;
+                progress: root.update-percent;
                 open => { root.open-update(); }
+                install => { root.install-update(); }
                 dismiss => { root.dismiss-update(); }
             }
             if root.forwarding: ForwardBar {

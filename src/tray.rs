@@ -126,7 +126,7 @@ impl Tray {
         // Numéro de version, en tête et grisé.
         let _ = menu.append(&MenuItem::new(concat!("RCSTalk v", env!("CARGO_PKG_VERSION")), false, None));
         if let Some(v) = &update {
-            let label = crate::i18n::trf("Version {} is available", &[v]);
+            let label = crate::i18n::trf("Update to version {}", &[v]);
             let _ = menu.append(&MenuItem::with_id(MENU_UPDATE, label, true, None));
         }
         let _ = menu.append(&PredefinedMenuItem::separator());

@@ -20,12 +20,35 @@ fn generation() -> u64 {
     GENERATION.load(std::sync::atomic::Ordering::SeqCst)
 }
 
+/// Travail qu'un redémarrage couperait (envoi, enregistrement d'un fichier), compté tant que
+/// cette valeur existe : une mise à jour n'y met pas fin.
+pub struct Busy(());
+
+static BUSY: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+impl Busy {
+    pub fn start() -> Busy {
+        BUSY.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Busy(())
+    }
+}
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        BUSY.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+pub fn busy() -> bool {
+    BUSY.load(std::sync::atomic::Ordering::SeqCst) > 0
+}
+
 /// Ordres envoyés par l'interface.
 pub enum Cmd {
     LoadMessages(String),
     /// Page de messages plus anciens, avant le curseur.
     LoadOlder { conv_id: String, cursor: Cursor },
-    Send { conv: Conversation, text: String },
+    Send { conv: Conversation, text: String, busy: Busy },
     MarkRead { conv_id: String, msg_id: String },
     Retry { forget: bool },
     /// Associer le téléphone par le compte Google (Google a retiré le code QR en 2026).
@@ -45,11 +68,11 @@ pub enum Cmd {
     /// Télécharger une image et la mettre dans le presse-papiers.
     CopyImage { conv_id: String, media: Box<Media> },
     /// Boîte « Enregistrer sous », puis téléchargement. `parent` : poignée de la fenêtre.
-    SaveMedia { conv_id: String, media: Box<Media>, parent: isize },
+    SaveMedia { conv_id: String, media: Box<Media>, parent: isize, busy: Busy },
     /// Boîte « Ouvrir », puis envoi du fichier choisi.
-    PickAndSend { conv: Box<Conversation>, parent: isize },
+    PickAndSend { conv: Box<Conversation>, parent: isize, busy: Busy },
     /// Envoi d'une image collée (RGBA).
-    SendImage { conv: Box<Conversation>, width: usize, height: usize, rgba: Vec<u8> },
+    SendImage { conv: Box<Conversation>, width: usize, height: usize, rgba: Vec<u8>, busy: Busy },
 }
 
 pub fn spawn(rx: UnboundedReceiver<Cmd>) {
@@ -102,7 +125,7 @@ fn save_session(s: &Session) {
 
 /// Vie de la session (association, connexion, fin et son motif), ajoutée à `session.log` :
 /// l'exécutable n'a pas de console. Ni cookie, ni jeton, ni message.
-fn log_session(what: &str) {
+pub fn log_session(what: &str) {
     use std::io::Write;
     let p = data_dir().join("session.log");
     if std::fs::metadata(&p).is_ok_and(|m| m.len() > 256 * 1024) {
@@ -378,7 +401,7 @@ async fn wait_retry(rx: &mut UnboundedReceiver<Cmd>, delay: Option<std::time::Du
                 Some(Cmd::Pair) => return Some(false),
                 // Pas connecté : dissocier revient à oublier la session.
                 Some(Cmd::Unpair) => return Some(true),
-                Some(Cmd::Send { conv, text }) => {
+                Some(Cmd::Send { conv, text, .. }) => {
                     let id = conv.id.clone();
                     ui::post(move |s| {
                         s.send_failed(&id, text, crate::i18n::tr("Not connected to the phone: message not sent."))
@@ -642,14 +665,14 @@ async fn run(mut rx: UnboundedReceiver<Cmd>) {
 /// Messages demandés à l'ouverture d'une conversation, puis à chaque « Charger plus ».
 const MESSAGES_PAGE: i64 = 50;
 
-type SendQueue = tokio::sync::mpsc::UnboundedSender<(Conversation, String)>;
+type SendQueue = tokio::sync::mpsc::UnboundedSender<(Conversation, String, Busy)>;
 
 /// Une seule tâche envoie, dans l'ordre où les messages ont été tapés.
 fn spawn_sender(client: Client) -> SendQueue {
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(Conversation, String)>();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(Conversation, String, Busy)>();
     let session = generation();
     tokio::spawn(async move {
-        while let Some((conv, text)) = rx.recv().await {
+        while let Some((conv, text, _busy)) = rx.recv().await {
             let err = match client.send_message(OutgoingMessage::new(&conv, text.clone())).await {
                 Ok(o) if o.result == SendResult::Accepted => continue,
                 Ok(o) => crate::i18n::trf("Sending refused by the phone ({}).", &[&format!("{:?}", o.result)]),
@@ -724,8 +747,8 @@ fn handle_cmd(client: &Client, send_tx: &SendQueue, cmd: Cmd) {
                 });
             });
         }
-        Cmd::Send { conv, text } => {
-            let _ = send_tx.send((conv, text));
+        Cmd::Send { conv, text, busy } => {
+            let _ = send_tx.send((conv, text, busy));
         }
         Cmd::MarkRead { conv_id, msg_id } => {
             tokio::spawn(async move {
@@ -813,16 +836,18 @@ fn handle_cmd(client: &Client, send_tx: &SendQueue, cmd: Cmd) {
                 }
             });
         }
-        Cmd::SaveMedia { conv_id, media, parent } => {
+        Cmd::SaveMedia { conv_id, media, parent, busy } => {
             tokio::spawn(async move {
+                let _busy = busy;
                 if let Err(e) = save_media(&c, &media, parent, &conv_id).await {
                     let msg = crate::i18n::trf("The file could not be saved: {}", &[&e]);
                     ui::post(move |s| s.chat_error(&conv_id, &msg));
                 }
             });
         }
-        Cmd::PickAndSend { conv, parent } => {
+        Cmd::PickAndSend { conv, parent, busy } => {
             tokio::spawn(async move {
+                let _busy = busy;
                 let id = conv.id.clone();
                 if let Err(e) = pick_and_send(&c, &conv, parent).await {
                     let msg = crate::i18n::trf("Sending failed: {}", &[&e]);
@@ -830,8 +855,9 @@ fn handle_cmd(client: &Client, send_tx: &SendQueue, cmd: Cmd) {
                 }
             });
         }
-        Cmd::SendImage { conv, width, height, rgba } => {
+        Cmd::SendImage { conv, width, height, rgba, busy } => {
             tokio::spawn(async move {
+                let _busy = busy;
                 let id = conv.id.clone();
                 let png = tokio::task::spawn_blocking(move || media::encode_png(width, height, rgba))
                     .await

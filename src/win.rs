@@ -333,6 +333,20 @@ fn personalize_dword(value_name: &str) -> Option<u32> {
     ok.then_some(value)
 }
 
+/// Attend la fin d'un autre processus, `ms` millisecondes au plus.
+pub fn wait_for_exit(pid: u32, ms: u32) {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
+    unsafe {
+        let p = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+        // Nulle : il est déjà fini.
+        if !p.is_null() {
+            WaitForSingleObject(p, ms);
+            CloseHandle(p);
+        }
+    }
+}
+
 static SHOW_EVENT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// Vrai pour la première instance. Une seconde demande à la première de se montrer

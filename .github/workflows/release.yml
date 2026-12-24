@@ -84,6 +84,8 @@ jobs:
       - name: Build
         run: cargo build --release --locked
 
+      # RCSTalk updates itself from this zip (src/updates.rs): keep its name, and rcstalk.exe
+      # at its root.
       - name: Package
         run: |
           $ErrorActionPreference = 'Stop'

@@ -50,6 +50,8 @@ fn main() -> Result<(), slint::PlatformError> {
         settings::set_demo();
     }
 
+    let updated = updates::wait_for_previous();
+
     // Une seule instance : un second lancement montre la fenêtre de la première.
     if !demo && !win::claim_single_instance() {
         return Ok(());
@@ -69,8 +71,8 @@ fn main() -> Result<(), slint::PlatformError> {
     let main = MainWindow::new()?;
     i18n::set(&settings.language);
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
-    // Affiche la liste, sauf démarrage caché près de l'horloge.
-    ui::init(&main, cmd_tx, settings);
+    // Affiche la liste, sauf démarrage caché près de l'horloge (jamais après une mise à jour).
+    ui::init(&main, cmd_tx, settings, updated);
     if demo {
         ui::demo::spawn(cmd_rx);
         let path_after = |opt: &str| args.iter().position(|a| a == opt).and_then(|i| args.get(i + 1)).map(Into::into);

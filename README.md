@@ -2,7 +2,7 @@
 
 **A native, lightweight portable Windows client for your phone's SMS and RCS, in small windows inspired by Google Talk.**
 
-**Current version: v0.1.18** · [Download for Windows](https://github.com/guilamu/rcstalk/releases/latest) (portable .exe)
+**Current version: v0.1.26** · [Download for Windows](https://github.com/guilamu/rcstalk/releases/latest) (portable .exe)
 
 ![RCSTalk: conversation list, a conversation, a separate group window, a new conversation and an alert](captures/rcstalk.png)
 
@@ -57,8 +57,10 @@ and RCS:
   and has a "Mark all as read" command. RCSTalk can start with Windows, hidden near the
   clock. The main window can also stay out of the taskbar: minimizing it then hides it,
   and the icon brings it back.
-- **Update notice** (from v0.1.5): RCSTalk asks GitHub once a day whether a newer version exists, and
-  shows a line above the list if so. It never downloads or installs anything, and you can turn it off.
+- **One-click updates** (from v0.1.26): RCSTalk asks GitHub once a day whether a newer version exists,
+  and shows a line above the list if so. Its "Update" button downloads that version from GitHub,
+  replaces `rcstalk.exe` and restarts RCSTalk. Nothing is downloaded without your click, and you can
+  turn the check off.
 - Light, dark or system theme. Interface in English, French and Spanish.
 
 <details>
@@ -136,6 +138,15 @@ rcstalk --demo [--dark] [--no-taskbar] [--shots <folder>]
 ```
 
 ## Changelog
+
+### 0.1.26 (2026-12-24)
+
+**Added**
+
+- "Update" button next to the notice of a new version, and in the menu of the notification area icon.
+  One click downloads the new version from GitHub, replaces `rcstalk.exe` and restarts RCSTalk. If a
+  message is not finished or still being sent, RCSTalk waits for you to click "Restart". Clicking the
+  version number still opens its page on GitHub.
 
 ### 0.1.25 (2026-12-22)
 
@@ -415,7 +426,7 @@ Releases are not signed yet. The plan is to apply for free code signing provided
 
 ## Status and disclaimer
 
-RCSTalk is an early, personal project (v0.1.25). It relies on an unofficial,
+RCSTalk is an early, personal project (v0.1.26). It relies on an unofficial,
 reverse-engineered protocol that Google may change at any time. It is **not affiliated
 with or endorsed by Google**. Google Talk, Google Messages and Android are trademarks
 of Google LLC. Use at your own risk.
