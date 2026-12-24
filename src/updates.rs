@@ -285,7 +285,7 @@ mod tests {
     /// Du zip reçu à l'exécutable remplacé, avec de faux fichiers.
     #[test]
     fn remplacement() {
-        let dir = std::env::temp_dir().join(format!("rcstalk-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("rcstalk-test-remplacement-{}", std::process::id()));
         let (work, app) = (dir.join("work"), dir.join("Été 2026"));
         std::fs::create_dir_all(&app).unwrap();
         std::fs::write(dir.join("rcstalk.exe"), "nouveau").unwrap();
