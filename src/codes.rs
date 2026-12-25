@@ -342,7 +342,7 @@ fn continues(c: &[char], end: usize) -> bool {
 }
 
 /// Minuscule sans accent, un caractère pour un caractère (les positions restent justes).
-fn fold(ch: char) -> char {
+pub fn fold(ch: char) -> char {
     let ch = ch.to_lowercase().next().unwrap_or(ch);
     match ch {
         'à' | 'â' | 'ä' | 'á' | 'ã' => 'a',

@@ -4,6 +4,7 @@
 mod backend;
 mod codes;
 mod dpapi;
+mod events;
 mod i18n;
 mod login;
 mod media;

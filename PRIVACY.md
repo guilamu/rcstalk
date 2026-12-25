@@ -19,13 +19,18 @@ applies.
 
 If you click a link in a message, it opens in your default browser.
 
+From v0.1.35, RCSTalk looks for appointments in received messages, on your PC only. If you click "Add to
+calendar", it opens Google Calendar in your browser with the appointment and the full text of that message,
+which Google then receives. If you choose ".ics file" in Settings, RCSTalk sends nothing: it opens a file in
+your calendar app.
+
 ## What RCSTalk keeps on your PC
 
 - In `%APPDATA%\RCSTalk`: your settings, the session and the cached conversation list (both encrypted
   with Windows DPAPI), and a plain-text `session.log` that contains no messages, cookies or tokens.
 - In `%LOCALAPPDATA%\RCSTalk`: the browser profile of the Google sign-in window, including its cookies.
   During an update, also the downloaded version, deleted afterwards.
-- In `%TEMP%\RCSTalk`: temporary copies of files you open from a conversation. From
+- In `%TEMP%\RCSTalk`: temporary copies of files you open from a conversation, and .ics files. From
   v0.1.4, they are deleted the next time RCSTalk starts.
 
 ## How to delete it

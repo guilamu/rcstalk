@@ -77,6 +77,8 @@ pub struct Settings {
     pub language: String,
     /// 0 : comme Windows, 1 : clair, 2 : sombre.
     pub theme: i32,
+    /// Bouton « Ajouter à l'agenda » : 0 ouvre Google Agenda, 1 un fichier .ics.
+    pub calendar: i32,
 }
 
 impl Default for Settings {
@@ -106,6 +108,7 @@ impl Default for Settings {
             dismissed_update: String::new(),
             language: "en".into(),
             theme: 0,
+            calendar: 0,
         }
     }
 }

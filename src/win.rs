@@ -512,7 +512,8 @@ pub fn starts_with_windows() -> bool {
 
 /// Ouvre une adresse web ou un fichier avec l'application choisie dans Windows.
 /// L'appelant vérifie avant ce qu'il ouvre (adresses http(s), types de fichiers sans danger).
-pub fn open(target: &str) {
+/// Faux : rien ne s'est ouvert (aucune application pour ce type de fichier, par exemple).
+pub fn open(target: &str) -> bool {
     use windows_sys::Win32::UI::Shell::ShellExecuteW;
     use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
     let verb = wide("open");
@@ -530,7 +531,9 @@ pub fn open(target: &str) {
     // Valeur ≤ 32 : échec (pas d'application associée, par exemple).
     if (r as isize) <= 32 {
         tracing::warn!(code = r as isize, "ouverture impossible");
+        return false;
     }
+    true
 }
 
 /// Fenêtre parente d'une boîte de dialogue, passée d'un fil à l'autre par sa poignée.

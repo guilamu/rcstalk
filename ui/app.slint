@@ -77,6 +77,8 @@ export struct MsgItem {
     // qu'affiché, en deux groupes (« 426 980 »).
     code: string,
     code-shown: string,
+    // Rendez-vous à venir annoncé par un message reçu : « Sam. 26/12, 17:00 » ("" : aucun).
+    event: string,
     // Recherche dans la conversation : le texte contient la recherche, et c'est le résultat
     // actuellement montré.
     hit: bool,
@@ -129,6 +131,8 @@ export global Prefs {
     // Rang dans les listes des Paramètres : langue (en, fr, es), thème (Windows, clair, sombre).
     in-out property <int> language;
     in-out property <int> theme;
+    // « Ajouter à l'agenda » : Google Agenda, ou un fichier .ics.
+    in-out property <int> calendar;
     callback changed();
     callback unpair();
 }
@@ -377,6 +381,57 @@ component CodeFooter inherits Rectangle {
                         color: root.copied ? root.ok : (Theme.dark ? Palette.accent-background : Palette.accent-background.darker(0.2));
                         vertical-alignment: center;
                     }
+                }
+            }
+        }
+    }
+}
+
+// Pied d'une bulle qui annonce un rendez-vous : la date comprise, pour la vérifier d'un coup
+// d'œil, et « Ajouter à l'agenda ». Tout le pied est cliquable.
+component EventFooter inherits Rectangle {
+    in property <string> when;
+    callback add();
+    background: touch.pressed ? Palette.accent-background.with-alpha(0.30)
+        : touch.has-hover ? Palette.accent-background.with-alpha(0.22)
+        : Palette.background.with-alpha(0.30);
+    accessible-role: button;
+    accessible-label: @tr("Add to calendar") + " " + root.when;
+    accessible-action-default => { root.add(); }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.add(); }
+    }
+    VerticalLayout {
+        Rectangle {
+            height: 1px;
+            background: Palette.border;
+        }
+        HorizontalLayout {
+            padding-left: 11px;
+            padding-right: 11px;
+            padding-top: 6px;
+            padding-bottom: 7px;
+            spacing: 9px;
+            Image {
+                source: @image-url("icons/calendar.svg");
+                width: 20px;
+                height: 20px;
+                y: (parent.height - self.height) / 2;
+                colorize: Palette.accent-background;
+            }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                Text {
+                    text: root.when;
+                    font-size: 13px;
+                    font-weight: 600;
+                    color: Palette.alternate-foreground;
+                }
+                Text {
+                    text: @tr("Add to calendar");
+                    font-size: 12px;
+                    color: Theme.dark ? Palette.accent-background : Palette.accent-background.darker(0.2);
                 }
             }
         }
@@ -1734,7 +1789,7 @@ component ChatPane inherits Rectangle {
                         }
                         if m.text != "": Rectangle {
                             border-radius: 8px;
-                            clip: m.code != "";
+                            clip: m.code != "" || m.event != "";
                             border-width: m.current ? 2px : (m.hit ? 1px : 0px);
                             border-color: m.current ? Palette.foreground : Palette.foreground.with-alpha(0.45);
                             background: m.notice ? transparent : (m.ours ? Palette.accent-background : Palette.alternate-background);
@@ -1827,6 +1882,11 @@ component ChatPane inherits Rectangle {
                                 code: m.code;
                                 shown: m.code-shown;
                                 copy(c) => { root.copy-code(c); }
+                            }
+                            // Rendez-vous : le lien « agenda: » est traité par Rust (EVENT_LINK).
+                            if m.event != "": EventFooter {
+                                when: m.event;
+                                add => { root.open-link("agenda:" + m.id); }
                             }
                             }
                         }
@@ -2255,6 +2315,31 @@ component SettingsPane inherits Rectangle {
                             current-index <=> Prefs.theme;
                             selected => { Prefs.changed(); }
                         }
+                    }
+                }
+                Separator { }
+
+                VerticalLayout {
+                    spacing: 8px;
+                    SectionTitle {
+                        text: @tr("Messages");
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text {
+                            text: @tr("Calendar");
+                            vertical-alignment: center;
+                            width: 30%;
+                        }
+                        ComboBox {
+                            model: [@tr("Google Calendar"), @tr(".ics file")];
+                            current-index <=> Prefs.calendar;
+                            selected => { Prefs.changed(); }
+                        }
+                    }
+                    Muted {
+                        text: @tr("Opened by \"Add to calendar\", under messages that announce an appointment.");
+                        wrap: word-wrap;
                     }
                 }
                 Separator { }

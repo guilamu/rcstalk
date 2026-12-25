@@ -2,7 +2,7 @@
 
 **A native, lightweight portable Windows client for your phone's SMS and RCS, in small windows inspired by Google Talk.**
 
-**Current version: v0.1.34** · [Download for Windows](https://github.com/guilamu/rcstalk/releases/latest) (portable .exe)
+**Current version: v0.1.35** · [Download for Windows](https://github.com/guilamu/rcstalk/releases/latest) (portable .exe)
 
 ![RCSTalk: conversation list, a conversation, a separate group window, a new conversation and an alert](captures/rcstalk.png)
 
@@ -41,6 +41,9 @@ and RCS:
 - **One-time codes**: a received verification code shows in large digits at the bottom of its
   message, with a Copy button (also in the alert). Email addresses and phone numbers in
   messages are copied with a click.
+- **Appointments**: a received message that announces one ("Your appointment is on Tuesday, January 5 at
+  2:30 PM") gets an "Add to calendar" button with the date it understood. It opens Google Calendar with
+  everything filled in, or an .ics file for another calendar app (Settings). When in doubt, there is no button.
 - The main window can stay on top too (pin button, Settings, or "Always on top" in the
   title bar menu).
 - Day separators and message times, sender names in groups, and selectable text.
@@ -153,6 +156,15 @@ rcstalk --demo [--dark] [--no-taskbar] [--shots <folder>]
 ```
 
 ## Changelog
+
+### 0.1.35 (2026-12-25)
+
+**Added**
+
+- "Add to calendar" under received messages that announce an appointment, in English, French or Spanish. The title,
+  date, time, address and full text are filled in, in Google Calendar or in an .ics file (Settings, "Calendar").
+  Appointments last one hour unless the message says otherwise. Messages are read on your PC only: nothing goes to
+  Google until you click.
 
 ### 0.1.34 (2026-12-24)
 

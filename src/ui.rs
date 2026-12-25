@@ -2923,6 +2923,36 @@ impl State {
         chat.show_search_status(&self.main);
     }
 
+    /// « Ajouter à l'agenda » : Google Agenda prérempli, ou un fichier .ics ouvert par
+    /// l'application d'agenda de Windows. Rien n'est ajouté sans une validation là-bas.
+    fn add_to_calendar(&mut self, conv_id: &str, msg_id: &str) {
+        let Some(chat) = self.chats.get(conv_id) else { return };
+        let Some(i) = chat.keys.iter().position(|(_, id)| id == msg_id) else { return };
+        let (Some(row), Some(at)) = (chat.model.row_data(i), local_time(chat.keys[i].0)) else { return };
+        let Some(e) = crate::events::find_event(&row.text, at.naive_local()) else { return };
+        let Some(entry) = crate::events::entry(&e, &chat.conv.name, &row.text) else { return };
+        chat.set_error(&self.main, "");
+        if self.settings.calendar == 0 {
+            if let Some(url) = entry.google_url() {
+                let _ = self.cmd.send(Cmd::OpenUrl(url));
+            }
+            return;
+        }
+        let ics = entry.ics(msg_id, chrono::Utc::now());
+        let conv_id = conv_id.to_string();
+        // Hors du fil de l'interface : l'application d'agenda peut mettre du temps à répondre.
+        std::thread::spawn(move || {
+            let path = media::free_temp_path("rcstalk.ics");
+            let written = std::fs::create_dir_all(media::temp_dir()).and_then(|()| std::fs::write(&path, ics));
+            let error = match written {
+                Err(e) => e.to_string(),
+                Ok(()) if win::open(&path.to_string_lossy()) => return,
+                Ok(()) => crate::i18n::tr("No app opens calendar files (.ics). You can choose Google Calendar in Settings.").into(),
+            };
+            post(move |s| s.chat_error(&conv_id, &error));
+        });
+    }
+
     /// Clic sur la citation d'une réponse : la vue remonte au message cité, entouré un moment.
     fn show_message(&mut self, conv_id: &str, msg_id: &str) {
         let Some(chat) = self.chats.get_mut(conv_id) else { return };
@@ -3870,6 +3900,7 @@ fn fill_prefs(p: &Prefs, st: &Settings, paired: bool) {
     p.set_confirm_unpair(false);
     p.set_language(crate::i18n::index(&st.language) as i32);
     p.set_theme(st.theme);
+    p.set_calendar(st.calendar);
 }
 
 fn read_prefs(p: &Prefs, st: &mut Settings) {
@@ -3896,6 +3927,7 @@ fn read_prefs(p: &Prefs, st: &mut Settings) {
     let i = (p.get_language().max(0) as usize).min(crate::i18n::LANGUAGES.len() - 1);
     st.language = crate::i18n::LANGUAGES[i].to_string();
     st.theme = p.get_theme().clamp(0, 2);
+    st.calendar = p.get_calendar().clamp(0, 1);
 }
 
 /// Ajoute ou met à jour un message ; vrai s'il a été ajouté en bas.
@@ -4126,11 +4158,15 @@ fn decorate(chat: &mut Chat, item: &mut MsgItem) {
     item.media = ModelRc::from(a.rows.clone());
 }
 
-/// Lien cliqué dans une bulle : seulement les adresses web, ouvertes hors du fil de
-/// l'interface (le navigateur peut mettre du temps à répondre).
 /// Lien cliqué dans une bulle : une adresse web s'ouvre, un e-mail ou un numéro se copie
 /// (« Copié : … » deux secondes sous la conversation).
 fn media_open_link(conv: Option<String>, link: &str) {
+    if let Some(msg_id) = link.strip_prefix(EVENT_LINK) {
+        if let Some(id) = conv {
+            with(|s| s.add_to_calendar(&id, msg_id));
+        }
+        return;
+    }
     if let Some(value) = link.strip_prefix(media::COPY_LINK) {
         media::copy_text(value);
         if let Some(id) = conv {
@@ -4541,6 +4577,28 @@ fn note(m: &Message) -> &'static str {
     }
 }
 
+/// Lien du pied « Ajouter à l'agenda », suivi de l'identifiant du message (voir app.slint). Le
+/// texte d'un message ne peut pas en contenir : ses liens sont des adresses web ou des copies.
+const EVENT_LINK: &str = "agenda:";
+
+/// Rendez-vous annoncé par un message, tel qu'affiché : « Sam. 26/12, 17:00 ». Vide s'il n'y en
+/// a pas, ou s'il est passé.
+fn event_label(text: &str, received: i64) -> String {
+    use chrono::Datelike;
+    let Some(at) = local_time(received) else { return String::new() };
+    let now = Local::now().naive_local();
+    let Some(e) = crate::events::find_event(text, at.naive_local()).filter(|e| e.start > now) else {
+        return String::new();
+    };
+    let day = e.start.date();
+    const WEEKDAYS: [&str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+    let short: String = crate::i18n::tr(WEEKDAYS[day.weekday().num_days_from_monday() as usize]).chars().take(3).collect();
+    let mut c = short.chars();
+    let short: String = c.next().into_iter().flat_map(char::to_uppercase).chain(c).collect();
+    let end = e.end.map(|d| d.format(" – %H:%M").to_string()).unwrap_or_default();
+    format!("{short}. {}, {}{end}", short_date(day, now.date()), e.start.format("%H:%M"))
+}
+
 fn msg_item(m: &Message, conv: &Conversation) -> MsgItem {
     let notice = m.is_system_notice();
     let text = message_text(m);
@@ -4548,6 +4606,7 @@ fn msg_item(m: &Message, conv: &Conversation) -> MsgItem {
     let ours = m.is_ours();
     // Code à usage unique, seulement dans les messages reçus.
     let code = if ours || notice { None } else { crate::codes::find_code(&text) };
+    let event = if ours || notice { String::new() } else { event_label(&text, m.timestamp.as_micros()) };
     let meta = if ours {
         if m.is_pending() {
             crate::i18n::tr("Sending…").to_string()
@@ -4614,6 +4673,7 @@ fn msg_item(m: &Message, conv: &Conversation) -> MsgItem {
         room: Default::default(),
         code_shown: crate::codes::group(code.as_deref().unwrap_or_default()).into(),
         code: code.unwrap_or_default().into(),
+        event: event.into(),
         hit: false,
         current: false,
         receipt: receipt(m).into(),

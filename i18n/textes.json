@@ -253,5 +253,15 @@
   {"en":"The phone could not download this message.","fr":"Le téléphone n'a pas pu télécharger ce message.","es":"El teléfono no pudo descargar este mensaje."},
   {"en":"This message is no longer available.","fr":"Ce message n'est plus disponible.","es":"Este mensaje ya no está disponible."},
   {"en":"This message could not be decrypted.","fr":"Ce message n'a pas pu être déchiffré.","es":"No se pudo descifrar este mensaje."},
-  {"en":"This message cannot be shown here. Open it on your phone.","fr":"Ce message ne peut pas être affiché ici. Ouvrez-le sur le téléphone.","es":"Este mensaje no se puede mostrar aquí. Ábrelo en el teléfono."}
+  {"en":"This message cannot be shown here. Open it on your phone.","fr":"Ce message ne peut pas être affiché ici. Ouvrez-le sur le téléphone.","es":"Este mensaje no se puede mostrar aquí. Ábrelo en el teléfono."},
+  {"en":"Add to calendar","fr":"Ajouter à l'agenda","es":"Añadir al calendario"},
+  {"en":"Calendar","fr":"Agenda","es":"Calendario"},
+  {"en":"Google Calendar","fr":"Google Agenda","es":"Google Calendar"},
+  {"en":".ics file","fr":"Fichier .ics","es":"Archivo .ics"},
+  {"en":"Messages","fr":"Messages","es":"Mensajes"},
+  {"en":"Opened by \"Add to calendar\", under messages that announce an appointment.","fr":"Ouvert par « Ajouter à l'agenda », sous les messages qui annoncent un rendez-vous.","es":"Se abre con «Añadir al calendario», bajo los mensajes que anuncian una cita."},
+  {"en":"Appointment","fr":"Rendez-vous","es":"Cita"},
+  {"en":"Meeting","fr":"Réunion","es":"Reunión"},
+  {"en":"Booking","fr":"Réservation","es":"Reserva"},
+  {"en":"No app opens calendar files (.ics). You can choose Google Calendar in Settings.","fr":"Aucune application n'ouvre les fichiers d'agenda (.ics). Vous pouvez choisir Google Agenda dans les Paramètres.","es":"Ninguna aplicación abre los archivos de calendario (.ics). Puede elegir Google Calendar en Configuración."}
 ]

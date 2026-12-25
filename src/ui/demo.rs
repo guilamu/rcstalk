@@ -526,6 +526,8 @@ fn messages(conv: &str) -> Vec<Message> {
         "dental" => vec![
             msg(conv, "r1", "dental-p", 6, hm(9, 0), Some("Hello,\nYour appointment is on Tuesday at 10:30 AM.\nView or change it here: https://example.com/visits/SmYeZt3MxmoFs4stbhjpKR"), None),
             msg(conv, "r2", "dental-p", 5, hm(10, 0), Some("Reminder: appointment on Tuesday at 10:30 AM. Reply C to confirm."), None),
+            // Rendez-vous à venir : pied « Ajouter à l'agenda ».
+            msg(conv, "r3", "dental-p", 0, hm(9, 0), Some("Your next appointment is confirmed for tomorrow at 2:30 PM with Dr. Lee, 120 Example Street."), None),
         ],
         // Code à usage unique (fictif).
         "bank" => vec![
