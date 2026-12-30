@@ -1,7 +1,8 @@
 //! Nouvelles versions : une demande à GitHub après le démarrage, puis une par jour, où seul
-//! le numéro de version est lu. Le bouton « Mettre à jour » télécharge l'archive publiée
-//! (zip sur Windows, AppImage sur Linux), met l'exécutable à la place de celui-ci et relance
-//! RCSTalk.
+//! le numéro de version est lu. Le bouton « Mettre à jour » télécharge le zip de cette
+//! version, met l'exécutable à la place de celui-ci et relance RCSTalk.
+//!
+//! Sous Linux, l'AppImage remplace le zip et l'exécutable.
 
 use std::error::Error;
 use std::path::{Path, PathBuf};
@@ -19,8 +20,7 @@ const FIRST: Duration = Duration::from_secs(20);
 const EVERY: Duration = Duration::from_secs(24 * 3600);
 /// Après un échec (hors ligne, GitHub indisponible).
 const RETRY: Duration = Duration::from_secs(3600);
-/// Bien au-delà d'une archive de RCSTalk (zip de 8 Mo, AppImage d'une dizaine) : au-delà,
-/// le téléchargement s'arrête.
+/// Bien au-delà d'un zip de RCSTalk (8 Mo) : au-delà, le téléchargement s'arrête.
 const ZIP_MAX: usize = 100 << 20;
 
 /// Argument du lancement qui suit une mise à jour, avant le numéro de l'ancien processus.
@@ -105,33 +105,18 @@ pub fn install(version: &str) {
 }
 
 fn prepare(v: Version) -> Result<(), Box<dyn Error>> {
-    let exe = app_path()?;
+    let exe = program()?;
+    let dir = work_dir().ok_or("no local application data folder")?;
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
-    let data = rt.block_on(download(v))?;
-    #[cfg(windows)]
-    {
-        let dir = work_dir().ok_or("no local application data folder")?;
-        unpack(&data, &dir, &exe)?;
-    }
-    #[cfg(not(windows))]
-    {
-        // AppImage : posée telle quelle à côté de l'exécutable, puis rendue exécutable.
-        use std::os::unix::fs::PermissionsExt;
-        let fresh = beside(&exe, NEW);
-        std::fs::write(&fresh, &data)?;
-        std::fs::set_permissions(&fresh, std::fs::Permissions::from_mode(0o755))?;
-    }
-    Ok(())
+    let zip = rt.block_on(download(v))?;
+    unpack(&zip, &dir, &exe)
 }
 
-/// L'archive publiée par `.github/workflows/release.yml` : le zip sur Windows (exe à la
-/// racine), l'AppImage sur Linux. Son nom doit matcher celui du workflow.
+/// Le zip publié par `.github/workflows/release.yml`.
 fn archive(v: Version) -> String {
     let v = text(v);
-    #[cfg(windows)]
-    return format!("{RELEASES}/download/v{v}/rcstalk-{v}-windows-x64.zip");
-    #[cfg(not(windows))]
-    return format!("{RELEASES}/download/v{v}/rcstalk-{v}-x86_64.AppImage");
+    let file = if cfg!(windows) { "windows-x64.zip" } else { "x86_64.AppImage" };
+    format!("{RELEASES}/download/v{v}/rcstalk-{v}-{file}")
 }
 
 async fn download(v: Version) -> Result<Vec<u8>, Box<dyn Error>> {
@@ -191,22 +176,44 @@ fn unpack(zip: &[u8], dir: &Path, exe: &Path) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+/// L'AppImage reçue, posée à côté de celle qui tourne. (Un téléchargement interrompu a déjà
+/// échoué : sa longueur est connue d'avance.)
+#[cfg(target_os = "linux")]
+fn unpack(image: &[u8], _dir: &Path, exe: &Path) -> Result<(), Box<dyn Error>> {
+    use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
+    // En-tête ELF, puis la marque des AppImage de type 2.
+    if !image.starts_with(b"\x7fELF") || image.get(8..11) != Some(b"AI\x02".as_slice()) {
+        return Err("the downloaded file is not an AppImage".into());
+    }
+    let new = beside(exe, NEW);
+    let _ = std::fs::remove_file(&new);
+    let mut f = std::fs::File::create_new(&new)?;
+    f.write_all(image)?;
+    f.set_permissions(std::fs::Permissions::from_mode(0o755))?;
+    f.sync_all()?;
+    Ok(())
+}
+
+/// Le fichier que remplace une mise à jour.
+#[cfg(windows)]
+fn program() -> std::io::Result<PathBuf> {
+    std::env::current_exe()
+}
+
+/// Seulement l'AppImage : une version compilée soi-même n'est jamais remplacée. Un lien vers elle
+/// reste un lien.
+#[cfg(target_os = "linux")]
+fn program() -> std::io::Result<PathBuf> {
+    let image = win::appimage().ok_or_else(|| std::io::Error::other("RCSTalk is not running from its AppImage"))?;
+    std::fs::canonicalize(image)
+}
+
 /// « rcstalk.exe » → « rcstalk.exe.new ».
 fn beside(exe: &Path, suffix: &str) -> PathBuf {
     let mut p = exe.as_os_str().to_owned();
     p.push(suffix);
     p.into()
-}
-
-/// Le fichier à remplacer : l'AppImage elle-même quand l'app tourne dans un AppImage
-/// (la runtime exporte APPIMAGE, sinon current_exe pointerait dans le squashfs en lecture
-/// seule), sinon l'exécutable courant.
-fn app_path() -> std::io::Result<PathBuf> {
-    #[cfg(not(windows))]
-    if let Some(p) = std::env::var_os("APPIMAGE") {
-        return Ok(PathBuf::from(p));
-    }
-    std::env::current_exe()
 }
 
 /// Met la version téléchargée à la place de l'exécutable. Windows laisse renommer un programme
@@ -222,7 +229,7 @@ fn swap(exe: &Path) -> std::io::Result<()> {
 /// Remplace l'exécutable et lance la nouvelle version, qui attend la fin de ce processus.
 /// L'appelant n'a plus qu'à quitter.
 pub fn replace_and_start() -> std::io::Result<()> {
-    let exe = app_path()?;
+    let exe = program()?;
     swap(&exe)?;
     let started = Command::new(&exe).arg(ARG).arg(std::process::id().to_string()).spawn();
     started.map(|_| ()).inspect_err(|_| {
@@ -243,7 +250,7 @@ pub fn wait_for_previous() -> bool {
 
 /// Restes d'une mise à jour, finie ou non.
 fn clear_files() {
-    if let Ok(exe) = app_path() {
+    if let Ok(exe) = program() {
         let _ = std::fs::remove_file(beside(&exe, OLD));
         let _ = std::fs::remove_file(beside(&exe, NEW));
     }
@@ -271,7 +278,21 @@ async fn latest() -> Option<Version> {
         .build()
         .ok()?;
     let r = client.head(format!("{RELEASES}/latest")).send().await.ok()?;
-    version_in(r.headers().get("location")?.to_str().ok()?)
+    let v = version_in(r.headers().get("location")?.to_str().ok()?)?;
+    #[cfg(target_os = "linux")]
+    if is_newer(v, current()) && !has_appimage(&client, v).await? {
+        return Some(current());
+    }
+    Some(v)
+}
+
+/// Une version peut sortir pour Windows seulement : elle n'est alors pas annoncée ici. `None` :
+/// pas de réponse claire.
+#[cfg(target_os = "linux")]
+async fn has_appimage(client: &reqwest::Client, v: Version) -> Option<bool> {
+    // GitHub renvoie vers son stockage si le fichier existe : inutile d'y aller.
+    let status = client.head(archive(v)).send().await.ok()?.status();
+    if status == reqwest::StatusCode::NOT_FOUND { Some(false) } else { status.is_redirection().then_some(true) }
 }
 
 fn version_in(location: &str) -> Option<Version> {
@@ -323,16 +344,9 @@ mod tests {
         assert_eq!(version_in("https://github.com/guilamu/rcstalk/releases"), None);
         assert_eq!(page("0.1.5").as_deref(), Some("https://github.com/guilamu/rcstalk/releases/tag/v0.1.5"));
         assert_eq!(page("0.1.5?x"), None);
-        #[cfg(windows)]
-        assert_eq!(
-            archive((0, 1, 25)),
-            "https://github.com/guilamu/rcstalk/releases/download/v0.1.25/rcstalk-0.1.25-windows-x64.zip"
-        );
-        #[cfg(not(windows))]
-        assert_eq!(
-            archive((0, 1, 25)),
-            "https://github.com/guilamu/rcstalk/releases/download/v0.1.25/rcstalk-0.1.25-x86_64.AppImage"
-        );
+        let base = "https://github.com/guilamu/rcstalk/releases/download/v0.1.25/rcstalk-0.1.25-";
+        let file = if cfg!(windows) { "windows-x64.zip" } else { "x86_64.AppImage" };
+        assert_eq!(archive((0, 1, 25)), format!("{base}{file}"));
     }
 
     /// Du zip reçu à l'exécutable remplacé, avec de faux fichiers.
@@ -363,6 +377,29 @@ mod tests {
         assert_eq!(read(&exe), "nouveau");
         assert_eq!(read(&beside(&exe, OLD)), "ancien");
         assert!(!beside(&exe, NEW).exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// De l'AppImage reçue à celle remplacée, avec de faux fichiers.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn remplacement() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("rcstalk-test-remplacement-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("Messagerie d'été.AppImage");
+        std::fs::write(&exe, "ancien").unwrap();
+        // Page d'erreur, ou simple programme : refusés, rien n'est posé à côté.
+        for bad in [&b"<html>"[..], b"\x7fELF\x02\x01\x01\0\0\0\0\0", b"\x7fELF"] {
+            assert!(unpack(bad, &dir, &exe).is_err());
+        }
+        assert!(!beside(&exe, NEW).exists());
+        let new = b"\x7fELF\x02\x01\x01\0AI\x02nouveau";
+        unpack(new, &dir, &exe).unwrap();
+        assert_eq!(std::fs::read(&exe).unwrap(), b"ancien");
+        swap(&exe).unwrap();
+        assert_eq!(std::fs::read(&exe).unwrap(), new);
+        assert_eq!(std::fs::metadata(&exe).unwrap().permissions().mode() & 0o777, 0o755);
         let _ = std::fs::remove_dir_all(dir);
     }
 

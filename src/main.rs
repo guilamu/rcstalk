@@ -3,6 +3,7 @@
 
 mod backend;
 mod codes;
+#[cfg_attr(target_os = "linux", path = "dpapi_linux.rs")]
 mod dpapi;
 mod events;
 mod i18n;
@@ -12,6 +13,7 @@ mod settings;
 mod tray;
 mod ui;
 mod updates;
+#[cfg_attr(target_os = "linux", path = "win_linux.rs")]
 mod win;
 
 slint::include_modules!();

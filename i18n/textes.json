@@ -19,6 +19,7 @@
   {"en":"Monochrome icon","fr":"Icône monochrome","es":"Icono monocromo"},
   {"en":"Play a sound","fr":"Jouer un son","es":"Reproducir un sonido"},
   {"en":"Launch at Windows startup","fr":"Lancer au démarrage de Windows","es":"Iniciar con Windows"},
+  {"en":"Launch when I log in","fr":"Lancer à l'ouverture de la session","es":"Iniciar al abrir la sesión"},
   {"en":"Hide from the taskbar","fr":"Masquer de la barre des tâches","es":"Ocultar de la barra de tareas"},
   {"en":"Message","fr":"Message","es":"Mensaje"},
   {"en":"Name or number","fr":"Nom ou numéro","es":"Nombre o número"},

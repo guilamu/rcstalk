@@ -180,9 +180,12 @@ pub fn safe_file_name(name: &str, mime: &str) -> String {
 }
 
 /// Dossier des fichiers ouverts (copies temporaires).
+#[cfg(windows)]
 pub fn temp_dir() -> PathBuf {
     std::env::temp_dir().join("RCSTalk")
 }
+#[cfg(target_os = "linux")]
+pub use crate::win::temp_dir;
 
 /// Efface les copies de fichiers ouverts : au démarrage, en quittant et à la dissociation.
 /// Un fichier encore ouvert et verrouillé est laissé pour la fois suivante.
@@ -261,9 +264,8 @@ pub fn copy_code(code: &str) {
     }
 }
 
-/// Copie un code à usage unique : les gestionnaires d'historique (KDE compris) le laissent de
-/// côté, comme un mot de passe (indice KDE sur la sélection).
-#[cfg(not(windows))]
+/// Copie un code à usage unique : marqué comme un mot de passe, l'historique de KDE ne le garde pas.
+#[cfg(target_os = "linux")]
 pub fn copy_code(code: &str) {
     use arboard::SetExtLinux;
     if let Ok(mut cb) = arboard::Clipboard::new() {
@@ -284,13 +286,6 @@ pub fn only_a_code(text: &str) -> bool {
 /// formats comme les autres : tout revient tel quel.
 #[cfg(windows)]
 pub struct Kept(Vec<(u32, Vec<u8>)>);
-
-/// Contenu du presse-papiers mis de côté : son texte et son image, s'ils s'y trouvent.
-#[cfg(not(windows))]
-pub struct Kept {
-    text: Option<String>,
-    image: Option<(usize, usize, Vec<u8>)>,
-}
 
 /// Au-delà, on ne met pas de côté.
 #[cfg(windows)]
@@ -390,16 +385,6 @@ pub fn keep_clipboard() -> Option<Kept> {
     (!kept.is_empty() || !skipped).then_some(Kept(kept))
 }
 
-/// Met de côté ce que contient le presse-papiers : son texte et son image. `None` : illisible
-/// pour l'instant, ou vide.
-#[cfg(not(windows))]
-pub fn keep_clipboard() -> Option<Kept> {
-    let mut cb = arboard::Clipboard::new().ok()?;
-    let text = cb.get_text().ok();
-    let image = cb.get_image().ok().map(|i| (i.width, i.height, i.bytes.into_owned()));
-    (text.is_some() || image.is_some()).then(|| Kept { text, image })
-}
-
 /// Remet dans le presse-papiers ce qui avait été mis de côté.
 #[cfg(windows)]
 pub fn restore_clipboard(kept: Kept) {
@@ -428,18 +413,6 @@ pub fn restore_clipboard(kept: Kept) {
     }
 }
 
-/// Remet dans le presse-papiers ce qui avait été mis de côté.
-#[cfg(not(windows))]
-pub fn restore_clipboard(kept: Kept) {
-    let Ok(mut cb) = arboard::Clipboard::new() else { return };
-    if let Some(text) = kept.text {
-        let _ = cb.set_text(text);
-    }
-    if let Some((w, h, rgba)) = kept.image {
-        let _ = cb.set_image(arboard::ImageData { width: w, height: h, bytes: rgba.into() });
-    }
-}
-
 /// Copie un texte dans le presse-papiers.
 pub fn copy_text(text: &str) {
     if let Ok(mut cb) = arboard::Clipboard::new() {
@@ -458,11 +431,21 @@ pub fn copy_image(bytes: &[u8]) -> bool {
 }
 
 /// Texte du presse-papiers.
+#[cfg(windows)]
 pub fn clipboard_text() -> Option<String> {
     arboard::Clipboard::new().ok()?.get_text().ok()
 }
 
+/// Dernier texte sélectionné à la souris ou au clavier, dans n'importe quelle application : sous
+/// X11, il se lit sans passer par le presse-papiers.
+#[cfg(target_os = "linux")]
+pub fn selected_text() -> Option<String> {
+    use arboard::GetExtLinux;
+    arboard::Clipboard::new().ok()?.get().clipboard(arboard::LinuxClipboardKind::Primary).text().ok()
+}
+
 /// Vide le presse-papiers ; faux s'il n'a pas pu l'être.
+#[cfg(windows)]
 pub fn clear_clipboard() -> bool {
     arboard::Clipboard::new().is_ok_and(|mut cb| cb.clear().is_ok())
 }
@@ -511,8 +494,8 @@ pub fn clipboard_image() -> Option<(usize, usize, Vec<u8>)> {
 }
 
 /// Le presse-papiers contient du texte (prioritaire sur une image copiée avec lui).
-#[cfg(windows)]
 /// Simple question à Windows, sans lire le contenu.
+#[cfg(windows)]
 pub fn clipboard_has_text() -> bool {
     use windows_sys::Win32::System::DataExchange::IsClipboardFormatAvailable;
     const CF_TEXT: u32 = 1;
@@ -520,15 +503,13 @@ pub fn clipboard_has_text() -> bool {
     unsafe { IsClipboardFormatAvailable(CF_UNICODETEXT) != 0 || IsClipboardFormatAvailable(CF_TEXT) != 0 }
 }
 
-/// Le presse-papiers contient du texte, sans lire le contenu (seulement une image : faux).
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 pub fn clipboard_has_text() -> bool {
-    arboard::Clipboard::new().ok().and_then(|mut cb| cb.get_text().ok()).is_some()
+    arboard::Clipboard::new().is_ok_and(|mut cb| cb.get_text().is_ok())
 }
 
-/// Le presse-papiers contient une image.
+/// Le presse-papiers contient une image (sans la lire).
 #[cfg(windows)]
-/// Simple question à Windows, sans la lire.
 pub fn clipboard_has_image() -> bool {
     use windows_sys::Win32::System::DataExchange::IsClipboardFormatAvailable;
     const CF_BITMAP: u32 = 2;
@@ -541,10 +522,10 @@ pub fn clipboard_has_image() -> bool {
     }
 }
 
-/// Le presse-papiers contient une image, sans la lire.
-#[cfg(not(windows))]
+/// Ici, le savoir oblige à la lire : `clipboard_image`, appelée juste après, le dira.
+#[cfg(target_os = "linux")]
 pub fn clipboard_has_image() -> bool {
-    arboard::Clipboard::new().ok().and_then(|mut cb| cb.get_image().ok()).is_some()
+    true
 }
 
 /// Libellé d'une pièce jointe qui n'est pas une image : « photo.pdf · 340 Ko »,
@@ -731,7 +712,7 @@ mod tests {
     /// Mise de côté puis remise : le texte, sa mise en forme et l'exclusion de l'historique
     /// reviennent à l'octet près. (Sans presse-papiers disponible, rien à vérifier.)
     #[test]
-    #[cfg(windows)]
+#[cfg(windows)]
     fn presse_papiers_remis() {
         use arboard::SetExtWindows;
         let Some(before) = keep_clipboard() else { return };
@@ -749,25 +730,6 @@ mod tests {
         for f in &first {
             assert!(again.contains(f), "format {} perdu", f.0);
         }
-        restore_clipboard(before);
-    }
-
-    /// Mise de côté puis remise : le texte revient tel quel. (Sans presse-papiers disponible,
-    /// rien à vérifier.)
-    #[test]
-    #[cfg(not(windows))]
-    fn presse_papiers_remis_texte() {
-        let Some(before) = keep_clipboard() else { return };
-        let Ok(mut cb) = arboard::Clipboard::new() else { return };
-        if cb.set_text("gras".to_string()).is_err() {
-            return;
-        }
-        drop(cb);
-        assert_eq!(clipboard_text().as_deref(), Some("gras"));
-        let kept = keep_clipboard().expect("lisible");
-        assert!(clear_clipboard());
-        restore_clipboard(kept);
-        assert_eq!(clipboard_text().as_deref(), Some("gras"));
         restore_clipboard(before);
     }
 
@@ -859,22 +821,16 @@ mod tests {
         }
         #[cfg(windows)]
         {
-            // Verrouillé, comme par un lecteur vidéo : laissé, sans empêcher le reste.
             use std::os::windows::fs::OpenOptionsExt;
+            // Verrouillé, comme par un lecteur vidéo : laissé, sans empêcher le reste.
             let open = std::fs::OpenOptions::new().read(true).share_mode(1).open(dir.join("ouvert.mp4")).unwrap();
             clear_files(&dir);
             assert!(!dir.join("a.jpg").exists() && !dir.join("b (2).pdf").exists());
             assert!(dir.join("ouvert.mp4").exists());
             drop(open);
-            clear_files(&dir);
-            assert!(!dir.join("ouvert.mp4").exists());
         }
-        #[cfg(not(windows))]
-        {
-            // Sans verrou possible ici : tout part.
-            clear_files(&dir);
-            assert!(!dir.join("a.jpg").exists() && !dir.join("b (2).pdf").exists() && !dir.join("ouvert.mp4").exists());
-        }
+        clear_files(&dir);
+        assert!(!dir.join("a.jpg").exists() && !dir.join("ouvert.mp4").exists());
         assert!(dir.join("sous-dossier/garde.txt").exists());
         std::fs::remove_dir_all(dir.join("sous-dossier")).unwrap();
         clear_files(&dir);

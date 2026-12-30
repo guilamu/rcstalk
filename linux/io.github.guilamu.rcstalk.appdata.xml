@@ -6,8 +6,8 @@
   <project_license>AGPL-3.0-only</project_license>
   <name>RCSTalk</name>
   <summary>Small windows for your phone's SMS and RCS</summary>
-  <developer>
-    <display_name>Guilamu</display_name>
+  <developer id="io.github.guilamu">
+    <name>Guilamu</name>
   </developer>
   <content_rating type="oars-1.1"/>
   <description>

@@ -4964,14 +4964,13 @@ dependencies = [
 
 [[package]]
 name = "rcstalk"
-version = "0.1.39"
+version = "0.1.38"
 dependencies = [
  "aes-gcm",
  "arboard",
  "chrono",
  "dirs 6.0.0",
  "gmessages-proto",
- "gtk",
  "image",
  "rand 0.8.8",
  "raw-window-handle",

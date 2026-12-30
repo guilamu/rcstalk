@@ -1239,16 +1239,26 @@ impl State {
         show_window(&self.main);
         if win::hwnd(w).is_none() {
             // Au lancement, la fenêtre n'est créée qu'au démarrage de la boucle d'événements.
-            post(|s| {
-                win::set_in_taskbar(s.main.window(), !s.off_taskbar());
-                s.main_on_top_menu();
-                win::bring_to_front(s.main.window());
-            });
+            post(|s| s.main_created());
             return;
         }
         win::set_in_taskbar(w, !self.off_taskbar());
         self.main_on_top_menu();
         win::bring_to_front(w);
+    }
+
+    /// La fenêtre principale vient d'être créée. (Sous Linux, il faut parfois l'attendre encore.)
+    fn main_created(&mut self) {
+        #[cfg(target_os = "linux")]
+        if win::hwnd(self.main.window()).is_none() && self.main.window().is_visible() {
+            slint::Timer::single_shot(Duration::from_millis(50), || {
+                with(|s| s.main_created());
+            });
+            return;
+        }
+        win::set_in_taskbar(self.main.window(), !self.off_taskbar());
+        self.main_on_top_menu();
+        win::bring_to_front(self.main.window());
     }
 
     /// Menu de la barre de titre de la fenêtre principale : « Toujours au premier plan ».
@@ -3467,6 +3477,37 @@ impl State {
         self.alert_msg = None;
         self.arm_alert_timer(Duration::from_secs(self.settings.popup_seconds.clamp(3, 60) as u64));
 
+        // Sous Linux, seule une fenêtre déjà créée peut annoncer, avant de se montrer, qu'elle ne veut
+        // pas du focus. Slint crée la première au tour suivant de la boucle d'événements.
+        #[cfg(target_os = "linux")]
+        if win::hwnd(a.window()).is_none() {
+            self.reveal_alert_soon(20);
+            return;
+        }
+        self.reveal_alert();
+    }
+
+    /// Montre l'alerte dès que sa fenêtre est créée (`tries` essais).
+    #[cfg(target_os = "linux")]
+    fn reveal_alert_soon(&mut self, tries: u32) {
+        slint::Timer::single_shot(Duration::from_millis(50), move || {
+            with(|s| {
+                // Refermée entre-temps : son minuteur est arrêté.
+                if !s.alert_timer.running() {
+                    return;
+                }
+                match &s.alert {
+                    Some(a) if tries > 0 && win::hwnd(a.window()).is_none() => s.reveal_alert_soon(tries - 1),
+                    _ => s.reveal_alert(),
+                }
+            });
+        });
+    }
+
+    fn reveal_alert(&mut self) {
+        let Some(a) = self.alert.as_ref().map(|a| a.clone_strong()) else { return };
+        #[cfg(target_os = "linux")]
+        win::set_tool_window(a.window());
         show_window(&a);
         self.place_alert();
         win::set_tool_window(a.window());
@@ -4144,6 +4185,7 @@ fn next_morning(now: chrono::DateTime<Local>) -> i64 {
 
 fn fill_prefs(p: &Prefs, st: &Settings, paired: bool) {
     p.set_version(concat!("v", env!("CARGO_PKG_VERSION")).into());
+    p.set_on_windows(cfg!(windows));
     p.set_conversations_in_windows(st.conversations_in_windows);
     p.set_main_on_top(st.main_on_top);
     p.set_start_with_windows(win::starts_with_windows());
@@ -4531,6 +4573,7 @@ fn forward_later(text: slint::SharedString) {
 /// Appelé avant la copie (`copied` faux : ce qui s'y trouve est mis de côté, puis effacé) et après
 /// (le texte est lu, puis l'ancien contenu est remis). Faux : contenu qu'on ne saurait pas
 /// remettre, ou presse-papiers impossible à vider. Rien n'est alors copié ni cherché.
+#[cfg(windows)]
 fn web_search(copied: bool) -> bool {
     thread_local! {
         static KEPT: RefCell<Option<media::Kept>> = const { RefCell::new(None) };
@@ -4550,6 +4593,21 @@ fn web_search(copied: bool) -> bool {
         });
     }
     true
+}
+
+/// Sous Linux, le texte sélectionné se lit directement : rien n'est jamais copié (toujours faux).
+/// Il doit se trouver dans un message affiché : la dernière sélection peut venir d'un autre
+/// programme, et n'a alors rien à faire chez Google.
+#[cfg(target_os = "linux")]
+fn web_search(_copied: bool) -> bool {
+    let text = media::selected_text().unwrap_or_default();
+    with(|s| {
+        let ours = s.chats.values().any(|c| c.model.iter().any(|m| m.text.contains(text.as_str())));
+        if let Some(url) = media::search_url(&text).filter(|_| ours) {
+            let _ = s.cmd.send(Cmd::OpenUrl(url));
+        }
+    });
+    false
 }
 
 /// « Copier » : un code à usage unique ne reste pas dans l'historique du presse-papiers.

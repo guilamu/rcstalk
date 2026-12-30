@@ -1,10 +1,10 @@
 [package]
 name = "rcstalk"
-version = "0.1.39"
+version = "0.1.38"
 edition = "2024"
 license = "AGPL-3.0-only"
 default-run = "rcstalk"
-description = "A native, lightweight client for your phone's SMS and RCS on Windows and Linux, in small windows inspired by Google Talk"
+description = "A native, lightweight client for your phone's SMS and RCS on Windows (and, experimentally, Linux), in small windows inspired by Google Talk"
 repository = "https://github.com/guilamu/rcstalk"
 
 [dependencies]
@@ -15,7 +15,7 @@ gmessages-proto = { path = "vendor/gmessages-proto" }
 # Pas d'icône système de Slint : celle de tray-icon sert.
 # unstable-winit-030 : fichiers glissés depuis Windows, que Slint ne transmet pas encore
 # (`watch_drops` dans ui.rs). Interface de Slint susceptible de changer à une mise à jour.
-slint = { version = "1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "backend-winit-x11", "renderer-software", "accessibility", "raw-window-handle-06", "unstable-winit-030"] }
+slint = { version = "1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "accessibility", "raw-window-handle-06", "unstable-winit-030"] }
 tokio = { version = "1", features = ["rt", "macros", "sync", "time", "process", "fs"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 dirs = "6"
@@ -27,8 +27,7 @@ tao = "0.38.0"
 serde_json = "1.0.157"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 serde = { version = "1.0.230", features = ["derive"] }
-# ksni (icône près de l'horloge par D-Bus, « StatusNotifierItem ») sur Linux ; sur Windows la
-# icône native ne demande aucune fonction (la dépendance ksni est exclue par Cargo là-bas).
+# « ksni » ne sert que sous Linux : icône par D-Bus, sans GTK dans le programme principal.
 tray-icon = { version = "0.28.0", default-features = false, features = ["ksni"] }
 raw-window-handle = "0.6"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp", "bmp"] }
@@ -38,19 +37,13 @@ rfd = "0.18.0"
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.101.0", features = ["Win32_Security_Cryptography", "Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_Media_Audio", "Win32_System_Registry", "Win32_Graphics_Gdi", "Win32_System_Threading", "Win32_UI_Shell", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_UI_Accessibility", "Win32_System_LibraryLoader", "Win32_System_SystemInformation", "Win32_System_Power", "Wdk_System_SystemServices"] }
 
+# Linux : voir src/win_linux.rs et src/dpapi_linux.rs.
 [target.'cfg(target_os = "linux")'.dependencies]
-# X11 (via XWayland sous Wayland) : barre des tâches, zone de travail (voir src/win/linux.rs).
-# winit l'apporte déjà ; la version doit coincider (0.13). « randr » pour l'écran virtuel.
+slint = { version = "1", default-features = false, features = ["backend-winit-x11"] }
 x11rb = { version = "0.13", features = ["randr"] }
-# Chiffrement local à la place de DPAPI (voir src/dpapi.rs) ; déjà dans l'arbre via
-# gmessages-proto, ajouté ici comme dépendance directe. Le hasard vient de rand 0.8
-# (même version que dans l'arbre : aucun changement de Cargo.lock).
+zbus = { version = "5.19", default-features = false, features = ["blocking-api", "async-io"] }
 aes-gcm = "0.10"
 rand = "0.8"
-# Veille / reprise : logind par D-Bus, API bloquante seulement (fil à part, voir src/win/linux.rs).
-zbus = { version = "5.19", default-features = false, features = ["blocking-api", "async-io"] }
-# Fenêtre de connexion : GTK à initialiser et à pomper (voir src/login.rs) ; wry prend la même version.
-gtk = "0.19"
 
 [build-dependencies]
 resvg = "0.49"

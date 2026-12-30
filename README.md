@@ -1,13 +1,12 @@
 # RCSTalk
 
-**A native, lightweight client for your phone's SMS and RCS on Windows and Linux, in small windows inspired by Google Talk.**
+**A native, lightweight portable Windows client for your phone's SMS and RCS, in small windows inspired by Google Talk.**
 
-**Current version: v0.1.37** · [Download](https://github.com/guilamu/rcstalk/releases/latest) — Windows: portable .exe · Linux: AppImage
+**Current version: v0.1.35** · [Download for Windows](https://github.com/guilamu/rcstalk/releases/latest) (portable .exe) · [Linux](#linux-experimental) (experimental)
 
 ![RCSTalk: conversation list, a conversation, a separate group window, a new conversation and an alert](captures/rcstalk.png)
 
-RCSTalk is a native, lightweight client for the texts on your Android phone, for Windows
-and Linux. It talks to
+RCSTalk is a native, lightweight portable Windows client for the texts on your Android phone. It talks to
 Google Messages the same way [messages.google.com](https://messages.google.com/web) does,
 so your phone stays the relay. But instead of a browser tab, you get a narrow contact
 list and one small window per conversation.
@@ -73,13 +72,13 @@ and RCS:
   menu, Settings), no alerts while a program is full screen, and alerts muted for a single
   conversation (right-click it in the list).
 - **Notification area icon** with an unread badge. Its menu lists recent conversations
-  and has a "Mark all as read" command. RCSTalk can start at login, hidden near the
+  and has a "Mark all as read" command. RCSTalk can start with Windows, hidden near the
   clock. The main window can also stay out of the taskbar: minimizing it then hides it,
   and the icon brings it back.
 - **One-click updates** (from v0.1.26): RCSTalk asks GitHub once a day whether a newer version exists,
   and shows a line above the list if so. Its "Update" button downloads that version from GitHub,
-  replaces the program (`rcstalk.exe` on Windows, the AppImage on Linux) and restarts RCSTalk.
-  Nothing is downloaded without your click, and you can turn the check off.
+  replaces `rcstalk.exe` and restarts RCSTalk. Nothing is downloaded without your click, and you can
+  turn the check off.
 - Light, dark or system theme. Interface in English, French and Spanish.
 
 <details>
@@ -97,14 +96,12 @@ and RCS:
    2026.)
 2. Your phone keeps sending and receiving the messages. RCSTalk shows them and sends
    your replies through it, end to end over Google's Messages for web protocol.
-3. The session is stored in `%APPDATA%\RCSTalk` on Windows and `~/.config/RCSTalk` on
-   Linux, **encrypted** (Windows DPAPI; on Linux a local key file, AES-256-GCM), so only
-   your account on this PC can read it. The cached conversation list is
+3. The session is stored in `%APPDATA%\RCSTalk`, **encrypted with Windows DPAPI**, so
+   only your Windows account on this PC can read it. The cached conversation list is
    encrypted the same way. A small plain-text `session.log` records when the session
    connects or ends, and why. It contains no messages, cookies or tokens.
 4. Google's sign-in cookies expire after a few hours. The sign-in window keeps its own
-   browser profile (`%LOCALAPPDATA%\RCSTalk\WebView2` on Windows, WebView2;
-   `~/.local/share/RCSTalk/WebView2` on Linux, WebKitGTK), so RCSTalk can renew them in the
+   browser profile in `%LOCALAPPDATA%\RCSTalk\WebView2`, so RCSTalk can renew them in the
    background, without pairing again. "Unpair" deletes this profile.
 
 The protocol comes from the [`gmessages-proto`](https://crates.io/crates/gmessages-proto)
@@ -132,22 +129,37 @@ It needs Windows 10 or 11 and the Microsoft Edge WebView2 runtime, which comes w
 Windows 11 and is only used to sign in to Google and to renew that sign-in. Windows SmartScreen may warn
 about an unsigned executable: choose "More info", then "Run anyway".
 
-### Linux
+### Linux (experimental)
 
-RCSTalk ships as a single **AppImage**.
+The Linux version is **experimental**. It comes from [@alexcarman](https://github.com/alexcarman), who tests
+it on Arch-based systems: the author of RCSTalk does not use Linux. Please say which
+distribution and desktop you use when you [report a problem](https://github.com/guilamu/rcstalk/issues).
 
-1. Download the AppImage from the [latest release](https://github.com/guilamu/rcstalk/releases/latest).
-2. Make it executable (`chmod +x rcstalk-…-x86_64.AppImage`) and run it.
+1. Download `rcstalk-…-x86_64.AppImage` from the [latest release](https://github.com/guilamu/rcstalk/releases/latest),
+   if it has one: a version can come out for Windows first.
+2. Make it executable (`chmod +x rcstalk-*.AppImage`) and run it.
 
-It needs the system **WebKitGTK 4.1** (`libwebkit2gtk-4.1`), which most desktops already
-have; it is only used to sign in to Google and to renew that sign-in. On Debian or Ubuntu:
+It needs a 64-bit Intel or AMD PC, glibc 2.39 or later (Ubuntu 24.04, Debian 13, Fedora 40 or newer), an X11
+session or XWayland, and WebKitGTK 4.1, which is only used to sign in to Google and to renew that sign-in:
 
-```
-sudo apt install libwebkit2gtk-4.1
-```
+| Distribution | Command |
+| --- | --- |
+| Debian, Ubuntu | `sudo apt install libwebkit2gtk-4.1-0` |
+| Fedora | `sudo dnf install webkit2gtk4.1` |
+| Arch | `sudo pacman -S webkit2gtk-4.1` |
 
-The AppImage keeps its settings, encrypted session and session log in `~/.config/RCSTalk`,
-and its Google sign-in in `~/.local/share/RCSTalk`.
+Differences with Windows:
+
+- GNOME shows no notification area icons without an extension such as
+  [AppIndicator](https://extensions.gnome.org/extension/615/appindicator-support/). Without it, start RCSTalk
+  again to bring back a window you closed.
+- The session is encrypted (AES-256-GCM) with a key kept in `~/.config/RCSTalk/key`. Other accounts on the PC cannot
+  read it, but unlike on Windows, someone who copies your whole home folder gets the key too.
+- RCSTalk keeps its files in `~/.config/RCSTalk` and `~/.local/share/RCSTalk` (Google sign-in). Files you open are
+  copied to `~/.cache/RCSTalk` and deleted the next time RCSTalk starts. To remove RCSTalk, turn off "Launch when I
+  log in" if you enabled it, then delete the AppImage and those three folders.
+
+### Check your download
 
 Since v0.1.3, GitHub Actions builds each release from the source in this repository. To check that
 your download is one of those builds, use the [GitHub CLI](https://cli.github.com):
@@ -156,31 +168,25 @@ your download is one of those builds, use the [GitHub CLI](https://cli.github.co
 gh attestation verify rcstalk-0.1.18-windows-x64.zip --repo guilamu/rcstalk
 ```
 
+### Files and removal
+
 On Windows, RCSTalk keeps its settings, encrypted session and session log in `%APPDATA%\RCSTalk`, and
 its Google sign-in in `%LOCALAPPDATA%\RCSTalk`. Files you open are copied to `%TEMP%\RCSTalk`;
 from v0.1.4, these copies are deleted the next time RCSTalk starts. To remove RCSTalk, turn off
-"Launch at startup" if you enabled it, then delete `rcstalk.exe` (or the AppImage) and those folders.
+"Launch at Windows startup" if you enabled it, then delete `rcstalk.exe` and those three folders.
 
 ## Build
 
-Requires [Rust](https://rustup.rs).
-
-Windows 10 or 11 with the MSVC build tools:
+Requires Windows 10 or 11, [Rust](https://rustup.rs) and the MSVC build tools.
 
 ```
 cargo build --release
 ```
 
-Linux with the WebKitGTK 4.1 development files (`libwebkit2gtk-4.1-dev` on Debian or
-Ubuntu), then package an AppImage with
-[appimagetool](https://github.com/AppImage/appimagetool/releases):
+On Linux, it takes Rust and the WebKitGTK 4.1 development files (`libwebkit2gtk-4.1-dev` on Debian and Ubuntu).
+`linux/make-appimage.sh` then packages the AppImage.
 
-```
-cargo build --release
-linux/make-appimage.sh   # outputs dist/rcstalk-<version>-x86_64.AppImage
-```
-
-The executable is `target/release/rcstalk` (`.exe` on Windows), about 17 MB. The
+The executable is `target/release/rcstalk.exe`, about 17 MB. The
 release build uses full LTO and takes a few minutes. A demo mode with fictitious data
 (no phone needed) produced the screenshots:
 
@@ -189,18 +195,6 @@ rcstalk --demo [--dark] [--no-taskbar] [--shots <folder>]
 ```
 
 ## Changelog
-
-### 0.1.39 (2026-12-29)
-
-**Added**
-
-- Linux support. RCSTalk now runs natively on Linux as a single AppImage: the contact list
-  and one small window per conversation, a tray icon (StatusNotifierItem) with the same menu,
-  alerts with a reply box, reactions and quoted replies, appointments, and one-click updates
-  that replace the AppImage and restart RCSTalk. The session and settings live in
-  `~/.config/RCSTalk`; the interface follows the system light or dark theme (KDE included),
-  RCSTalk starts at session login, and a second launch simply brings the running one to the front.
-  The system WebKitGTK 4.1 is used for the Google sign-in window instead of WebView2.
 
 ### 0.1.38 (2026-12-29)
 
@@ -674,7 +668,7 @@ Releases are not signed yet. The plan is to apply for free code signing provided
 
 ## Status and disclaimer
 
-RCSTalk is an early, personal project (v0.1.37). It relies on an unofficial,
+RCSTalk is an early, personal project (v0.1.27). It relies on an unofficial,
 reverse-engineered protocol that Google may change at any time. It is **not affiliated
 with or endorsed by Google**. Google Talk, Google Messages and Android are trademarks
 of Google LLC. Use at your own risk.
