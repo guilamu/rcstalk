@@ -4970,20 +4970,13 @@ fn msg_item(m: &Message, conv: &Conversation) -> MsgItem {
 fn reactions(m: &Message) -> String {
     m.reactions
         .iter()
-        .filter(|g| !g.participant_ids.is_empty())
-        .map(|g| {
-            // Réaction par une image (photomoji, autocollant) : pas d'emoji, ou l'identifiant de
-            // l'image à sa place. Un emoji n'est jamais fait que de lettres et de chiffres simples.
-            let emoji = if g.custom_id.is_some() || g.emoji.is_ascii() {
-                backend::log_image_reaction(g);
-                "🖼"
-            } else {
-                g.emoji.as_str()
-            };
-            match g.participant_ids.len() {
-                1 => emoji.to_string(),
-                n => format!("{emoji} {n}"),
-            }
+        // Réaction par une image (photomoji, autocollant) : pas d'emoji, ou l'identifiant de l'image à
+        // sa place (un emoji n'est jamais fait que de lettres et de chiffres simples). L'image reste
+        // dans le téléphone (adresse « content:// ») : rien à montrer, comme Messages pour le web.
+        .filter(|g| !g.participant_ids.is_empty() && g.custom_id.is_none() && !g.emoji.is_ascii())
+        .map(|g| match g.participant_ids.len() {
+            1 => g.emoji.clone(),
+            n => format!("{} {n}", g.emoji),
         })
         .collect::<Vec<_>>()
         .join("  ")
@@ -5367,7 +5360,9 @@ mod tests {
         assert_eq!(reactions(&Message::default()), "");
         // Photomoji : l'identifiant de l'image arrive à la place de l'emoji.
         let m = Message { reactions: vec![group("01234567-89ab-cdef-0123-456789abcdef", 1), group("1️⃣", 1)], ..Default::default() };
-        assert_eq!(reactions(&m), "🖼  1️⃣");
+        assert_eq!(reactions(&m), "1️⃣");
+        let m = Message { reactions: vec![group("01234567-89ab-cdef-0123-456789abcdef", 1)], ..Default::default() };
+        assert_eq!(reactions(&m), "");
 
         let conv = Conversation { name: "Emma".into(), ..Default::default() };
         let reply = || MsgItem { quote_id: "m1".into(), ..Default::default() };

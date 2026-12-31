@@ -1018,49 +1018,6 @@ pub struct ReactionGroup {
     pub participant_ids: Vec<String>,
     /// Image reaction: its UUID.
     pub custom_id: Option<String>,
-    /// (RCSTalk) Image reaction: how its image is sent, for `session.log`. Types, servers and
-    /// lengths only: no address, no content.
-    pub custom_info: Option<String>,
-}
-
-/// Scheme and server of an address, without the rest: « https://example.com ».
-fn origin(uri: &str) -> String {
-    let Some((scheme, rest)) = uri.split_once(':') else { return "no scheme".into() };
-    if scheme.is_empty() || scheme.len() > 12 || !scheme.bytes().all(|b| b.is_ascii_alphanumeric()) {
-        return "no scheme".into();
-    }
-    match rest.strip_prefix("//") {
-        Some(rest) => {
-            let server = rest.split(['/', '?', '#']).next().unwrap_or_default();
-            format!("{scheme}://{}", server.rsplit('@').next().unwrap_or_default())
-        }
-        None => format!("{scheme}:"),
-    }
-}
-
-fn custom_info(kind: i32, c: &wire::CustomEmoji) -> String {
-    let mut out = format!("kind {kind}");
-    let Some(data) = &c.data else { return out + ", no image data" };
-    let len = |s: &Option<String>| s.as_ref().map_or(0, String::len);
-    out += &format!(", extra {}", len(&data.unknown100));
-    if let Some(i) = &data.image {
-        out += &format!(", image [{}] {} ({} characters), extra {}", i.mime, origin(&i.uri), i.uri.len(), len(&i.unknown5));
-    }
-    if let Some(v) = data.animated.as_ref().and_then(|a| a.variant.as_ref()) {
-        out += &format!(", variant [{}] {} ({} characters), {}x{}", v.mime, origin(&v.uri), v.uri.len(), v.width, v.height);
-    }
-    out
-}
-
-#[cfg(test)]
-mod custom_reaction_tests {
-    #[test]
-    fn origin_hides_the_rest() {
-        assert_eq!(super::origin("https://me:pw@lh3.example.com/a/b?key=1"), "https://lh3.example.com");
-        assert_eq!(super::origin("data:image/png;base64,AAAA"), "data:");
-        assert_eq!(super::origin("AbC/dEf=="), "no scheme");
-        assert_eq!(super::origin("secret-token_123:x"), "no scheme");
-    }
 }
 
 impl From<wire::ReactionGroup> for ReactionGroup {
@@ -1076,7 +1033,6 @@ impl From<wire::ReactionGroup> for ReactionGroup {
             emoji,
             kind,
             participant_ids: g.participant_ids,
-            custom_info: r.custom.as_ref().map(|c| custom_info(r.kind, c)),
             custom_id: r.custom.and_then(|c| non_empty(c.uuid)),
         }
     }

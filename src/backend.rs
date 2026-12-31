@@ -201,18 +201,6 @@ pub fn log_session(what: &str) {
     }
 }
 
-/// Diagnostic : comment l'image d'un photomoji est envoyée (type, serveur, longueurs ; ni adresse,
-/// ni image), pour savoir si RCSTalk pourrait la montrer. Une ligne par image et par lancement.
-pub fn log_image_reaction(g: &gmessages_proto::ReactionGroup) {
-    static SEEN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
-    let id = g.custom_id.as_ref().unwrap_or(&g.emoji);
-    let Ok(mut seen) = SEEN.lock() else { return };
-    if !seen.contains(id) {
-        seen.push(id.clone());
-        log_session(&format!("image reaction: {}", g.custom_info.as_deref().unwrap_or("no image data at all")));
-    }
-}
-
 fn forget_session() {
     GENERATION.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let _ = std::fs::remove_file(session_path());

@@ -161,13 +161,8 @@ rcstalk --demo [--dark] [--no-taskbar] [--shots <folder>]
 
 **Fixed**
 
-- A photomoji (a reaction made from a picture) showed a long series of letters and digits under the message. It now
-  shows 🖼: RCSTalk cannot display the picture itself yet.
-
-**Changed**
-
-- `session.log` notes the kind of picture sent with a photomoji and the name of its server, never its address or the
-  picture, to find out whether it can be shown.
+- A photomoji (a reaction made from a picture) showed a long series of letters and digits under the message. It is
+  no longer shown: the picture stays on the phone, which does not send it. Google Messages for web does the same.
 
 ### 0.1.38 (2026-12-29)
 
