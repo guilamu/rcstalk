@@ -5,6 +5,8 @@ here=$(dirname "$(readlink -f "$0")")
 bin="$here/usr/bin/rcstalk"
 
 missing=$(LC_ALL=C ldd "$bin" 2>&1 | grep 'not found')
+# Loaded only once RCSTalk runs, so ldd does not know about it. (The other ones come with GTK.)
+missing="$missing$(LC_ALL=C LD_PRELOAD=libxkbcommon-x11.so.0 cat /dev/null 2>&1 | grep 'cannot be preloaded')"
 if [ -z "$missing" ]; then
   exec "$bin" "$@"
 fi
@@ -12,12 +14,12 @@ fi
 case "$missing" in
   *GLIBC_*)
     text="This system is too old for RCSTalk: it needs glibc 2.39 or later (Ubuntu 24.04, Debian 13, Fedora 40)." ;;
-  *webkit2gtk* | *javascriptcoregtk*)
-    text="RCSTalk needs WebKitGTK 4.1, used to sign in to Google. Install it, then start RCSTalk again:
+  *webkit2gtk* | *javascriptcoregtk* | *xkbcommon*)
+    text="RCSTalk needs WebKitGTK 4.1 (to sign in to Google) and libxkbcommon-x11 (keyboard). Install them, then start RCSTalk again:
 
-Debian, Ubuntu: sudo apt install libwebkit2gtk-4.1-0
-Fedora: sudo dnf install webkit2gtk4.1
-Arch: sudo pacman -S webkit2gtk-4.1 gst-plugins-good" ;;
+Debian, Ubuntu: sudo apt install libwebkit2gtk-4.1-0 libxkbcommon-x11-0
+Fedora: sudo dnf install webkit2gtk4.1 libxkbcommon-x11
+Arch: sudo pacman -S webkit2gtk-4.1 libxkbcommon-x11 gst-plugins-good" ;;
   *)
     text="RCSTalk cannot start, these system libraries are missing:
 

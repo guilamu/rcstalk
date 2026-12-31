@@ -140,13 +140,13 @@ distribution and desktop you use when you [report a problem](https://github.com/
 2. Make it executable (`chmod +x rcstalk-*.AppImage`) and run it.
 
 It needs a 64-bit Intel or AMD PC, glibc 2.39 or later (Ubuntu 24.04, Debian 13, Fedora 40 or newer), an X11
-session or XWayland, and WebKitGTK 4.1, which is only used to sign in to Google and to renew that sign-in:
+session or XWayland, libxkbcommon-x11, and WebKitGTK 4.1, only used to sign in to Google and to renew that sign-in:
 
 | Distribution | Command |
 | --- | --- |
-| Debian, Ubuntu | `sudo apt install libwebkit2gtk-4.1-0` |
-| Fedora | `sudo dnf install webkit2gtk4.1` |
-| Arch | `sudo pacman -S webkit2gtk-4.1 gst-plugins-good` |
+| Debian, Ubuntu | `sudo apt install libwebkit2gtk-4.1-0 libxkbcommon-x11-0` |
+| Fedora | `sudo dnf install webkit2gtk4.1 libxkbcommon-x11` |
+| Arch | `sudo pacman -S webkit2gtk-4.1 libxkbcommon-x11 gst-plugins-good` |
 
 Differences with Windows:
 
