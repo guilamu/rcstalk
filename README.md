@@ -146,7 +146,7 @@ session or XWayland, and WebKitGTK 4.1, which is only used to sign in to Google 
 | --- | --- |
 | Debian, Ubuntu | `sudo apt install libwebkit2gtk-4.1-0` |
 | Fedora | `sudo dnf install webkit2gtk4.1` |
-| Arch | `sudo pacman -S webkit2gtk-4.1` |
+| Arch | `sudo pacman -S webkit2gtk-4.1 gst-plugins-good` |
 
 Differences with Windows:
 

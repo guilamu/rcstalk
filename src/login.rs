@@ -162,6 +162,43 @@ pub fn forget_profile() {
 }
 
 /// Côté fils : ouvre la fenêtre (cachée si `renew`), attend les cookies, les écrit, quitte.
+/// Sans `gst-plugins-good`, facultatif sous Arch, WebKitGTK plante dès qu'une page prépare un son. La
+/// connexion s'en passe : la page est rechargée une fois sans lui. Autre plantage : on renonce.
+#[cfg(target_os = "linux")]
+fn reload_without_sound(webview: &wry::WebView) {
+    use webkit2gtk::{
+        SettingsExt, UserContentInjectedFrames, UserContentManagerExt, UserScript, UserScriptInjectionTime,
+        WebProcessTerminationReason, WebViewExt,
+    };
+    use wry::WebViewExtUnix;
+    // Les lecteurs existent toujours, mais ne chargent ni ne jouent rien.
+    const SILENT: &str = "(() => {
+        const media = HTMLMediaElement.prototype;
+        for (const name of ['src', 'srcObject'])
+            Object.defineProperty(media, name, { get() { return null; }, set() {}, configurable: true });
+        media.load = () => {};
+        media.play = () => Promise.resolve();
+        window.Audio = function () { return document.createElement('audio'); };
+    })();";
+    let silent = std::cell::Cell::new(false);
+    webview.webview().connect_web_process_terminated(move |view, why| {
+        if why != WebProcessTerminationReason::Crashed {
+            return;
+        }
+        if silent.replace(true) {
+            std::process::exit(2);
+        }
+        if let Some(settings) = WebViewExt::settings(view) {
+            settings.set_enable_webaudio(false);
+        }
+        if let Some(scripts) = view.user_content_manager() {
+            let (frames, when) = (UserContentInjectedFrames::AllFrames, UserScriptInjectionTime::Start);
+            scripts.add_script(&UserScript::new(SILENT, frames, when, &[], &[]));
+        }
+        view.reload();
+    });
+}
+
 /// Codes de sortie : 0 réussi, 1 fenêtre fermée, 2 WebView2 absent, 3 connexion à refaire,
 /// 4 page non chargée (renouvellement).
 pub fn run_window(renew: bool) -> ! {
@@ -225,6 +262,8 @@ pub fn run_window(renew: bool) -> ! {
         builder.build_gtk(window.default_vbox().unwrap_or_else(|| std::process::exit(2)))
     };
     let webview = webview.unwrap_or_else(|_| std::process::exit(2));
+    #[cfg(target_os = "linux")]
+    reload_without_sound(&webview);
 
     let mut webview = Some(webview);
     let started_at = Instant::now();
