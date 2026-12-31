@@ -2,7 +2,7 @@
 
 **A native, lightweight portable Windows client for your phone's SMS and RCS, in small windows inspired by Google Talk.**
 
-**Current version: v0.1.35** · [Download for Windows](https://github.com/guilamu/rcstalk/releases/latest) (portable .exe)
+**Current version: v0.1.39** · [Download for Windows](https://github.com/guilamu/rcstalk/releases/latest) (portable .exe)
 
 ![RCSTalk: conversation list, a conversation, a separate group window, a new conversation and an alert](captures/rcstalk.png)
 
@@ -156,6 +156,18 @@ rcstalk --demo [--dark] [--no-taskbar] [--shots <folder>]
 ```
 
 ## Changelog
+
+### 0.1.39 (2026-12-31)
+
+**Fixed**
+
+- A photomoji (a reaction made from a picture) showed a long series of letters and digits under the message. It now
+  shows 🖼: RCSTalk cannot display the picture itself yet.
+
+**Changed**
+
+- `session.log` notes the kind of picture sent with a photomoji and the name of its server, never its address or the
+  picture, to find out whether it can be shown.
 
 ### 0.1.38 (2026-12-29)
 
