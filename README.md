@@ -135,9 +135,14 @@ The Linux version is **experimental**. It comes from [@alexcarman](https://githu
 it on Arch-based systems: the author of RCSTalk does not use Linux. Please say which
 distribution and desktop you use when you [report a problem](https://github.com/guilamu/rcstalk/issues).
 
-1. Download `rcstalk-…-x86_64.AppImage` from the [latest release](https://github.com/guilamu/rcstalk/releases/latest),
-   if it has one: a version can come out for Windows first.
-2. Make it executable (`chmod +x rcstalk-*.AppImage`) and run it.
+1. Download `rcstalk-…-x86_64.AppImage` and `install.sh` from the
+   [latest release](https://github.com/guilamu/rcstalk/releases/latest), into the same folder. A version can come out for
+   Windows first: the latest one may not have them.
+2. In a terminal, in that folder: `sh install.sh`
+
+`install.sh` copies RCSTalk to `~/.local/bin/rcstalk` and adds it to your applications menu. If system packages are
+missing, it shows the command that installs them and asks before running it. You can also do without it: install the
+packages below, make the AppImage executable (`chmod +x rcstalk-*.AppImage`) and run it.
 
 It needs a 64-bit Intel or AMD PC, glibc 2.39 or later (Ubuntu 24.04, Debian 13, Fedora 40 or newer), an X11
 session or XWayland, libxkbcommon-x11, and WebKitGTK 4.1, only used to sign in to Google and to renew that sign-in:
@@ -156,8 +161,9 @@ Differences with Windows:
 - The session is encrypted (AES-256-GCM) with a key kept in `~/.config/RCSTalk/key`. Other accounts on the PC cannot
   read it, but unlike on Windows, someone who copies your whole home folder gets the key too.
 - RCSTalk keeps its files in `~/.config/RCSTalk` and `~/.local/share/RCSTalk` (Google sign-in). Files you open are
-  copied to `~/.cache/RCSTalk` and deleted the next time RCSTalk starts. To remove RCSTalk, turn off "Launch when I
-  log in" if you enabled it, then delete the AppImage and those three folders.
+  copied to `~/.cache/RCSTalk` and deleted the next time RCSTalk starts. To remove RCSTalk, run
+  `sh install.sh --uninstall`, or without the installer, turn off "Launch when I log in" if you enabled it and delete
+  the AppImage. Then delete those three folders.
 
 ### Check your download
 
