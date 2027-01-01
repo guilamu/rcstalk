@@ -93,7 +93,6 @@ features = [
     "stream",
     "gzip",
     "deflate",
-    "brotli",
 ]
 default-features = false
 

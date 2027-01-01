@@ -784,7 +784,7 @@ pub fn post(f: impl FnOnce(&mut State) + Send + 'static) {
 /// système. Police réduite pour RCSTalk : voir ui/fonts/reduire.py.
 pub fn use_noto_emoji() {
     use slint::fontique_012::fontique::{Blob, FamilyId, GenericFamily};
-    const FONT: &[u8] = include_bytes!("../ui/fonts/NotoColorEmoji-48.ttf");
+    const FONT: &[u8] = include_bytes!("../ui/fonts/NotoColorEmoji-42.ttf");
     let mut fonts = slint::fontique_012::shared_collection();
     let noto: Vec<FamilyId> =
         fonts.register_fonts(Blob::new(std::sync::Arc::new(FONT)), None).into_iter().map(|(family, _)| family).collect();

@@ -1,10 +1,10 @@
-"""Réduit la police d'emojis de Google pour RCSTalk : mêmes dessins, en images de 51 x 48 pixels
-au lieu de 136 x 128 (assez pour le plus grand texte de RCSTalk, 18 px, sur un écran réglé à 200 %).
+"""Réduit la police d'emojis de Google pour RCSTalk : mêmes dessins, en images de 45 x 42 pixels
+et 32 couleurs au lieu de 136 x 128 (assez pour les réactions, 16 px, sur un écran réglé à 225 %).
 
 Source : https://github.com/googlefonts/noto-emoji, 2D/fonts/NotoColorEmoji.ttf (licence SIL OFL 1.1).
 Demande Python, fonttools, Pillow et pngquant.
 
-    python reduire.py NotoColorEmoji.ttf NotoColorEmoji-48.ttf
+    python reduire.py NotoColorEmoji.ttf NotoColorEmoji-42.ttf
 """
 import concurrent.futures
 import io
@@ -14,20 +14,20 @@ import sys
 from fontTools.ttLib import TTFont
 from PIL import Image
 
-# 109 pixels par cadratin dans la source ; 136 x 128 devient 51 x 48.
-PPEM = 41
-WIDTH, HEIGHT = 51, 48
+# 109 pixels par cadratin dans la source ; 136 x 128 devient 45 x 42.
+PPEM = 36
+WIDTH, HEIGHT = 45, 42
 
 
 def reduced(n):
-    return round(n * 3 / 8)
+    return round(n * PPEM / 109)
 
 
 def smaller(png):
     img = Image.open(io.BytesIO(png)).convert("RGBA").convert("RGBa").resize((WIDTH, HEIGHT), Image.LANCZOS).convert("RGBA")
     raw = io.BytesIO()
     img.save(raw, "PNG")
-    cmd = ["pngquant", "--speed", "1", "--strip", "64", "-"]
+    cmd = ["pngquant", "--speed", "1", "--strip", "32", "-"]
     return subprocess.run(cmd, input=raw.getvalue(), capture_output=True, check=True).stdout
 
 
