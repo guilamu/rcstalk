@@ -90,7 +90,9 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           Copy-Item target/release/rcstalk.exe dist/
-          Compress-Archive -Path dist/rcstalk.exe -DestinationPath "dist/$env:ZIP"
+          # The license of the emoji font goes with every copy of it.
+          Copy-Item ui/fonts/LICENSE dist/LICENSE-NotoEmoji.txt
+          Compress-Archive -Path dist/rcstalk.exe, dist/LICENSE-NotoEmoji.txt -DestinationPath "dist/$env:ZIP"
           Get-FileHash dist/rcstalk.exe, "dist/$env:ZIP" | Format-List Path, Hash
 
       - name: Keep the files for the release
