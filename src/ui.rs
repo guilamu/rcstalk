@@ -22,7 +22,7 @@ use crate::backend::{self, Busy, Cmd, Pasted, Source};
 use crate::settings::{DND_FOREVER, Geometry, PinnedChat, Settings};
 use crate::tray::{self, Tray};
 use crate::{media, updates, win};
-use crate::{AlertWindow, ChatWindow, ContactItem, ConvItem, MainWindow, MediaItem, MsgItem, Prefs, SettingsWindow, Takeover};
+use crate::{AlertWindow, ChatWindow, ContactItem, ConvItem, MainWindow, MediaItem, MsgItem, Prefs, ReactionItem, SettingsWindow, Takeover};
 
 pub mod demo;
 
@@ -780,6 +780,28 @@ pub fn post(f: impl FnOnce(&mut State) + Send + 'static) {
 }
 
 /// `updated` : premier lancement après une mise à jour, la fenêtre se montre.
+/// Emojis de Google (Noto), comme dans Messages sur le téléphone et sur le web, au lieu de ceux du
+/// système. Police réduite pour RCSTalk : voir ui/fonts/reduire.py.
+pub fn use_noto_emoji() {
+    use slint::fontique_012::fontique::{Blob, FamilyId, GenericFamily};
+    const FONT: &[u8] = include_bytes!("../ui/fonts/NotoColorEmoji-48.ttf");
+    let mut fonts = slint::fontique_012::shared_collection();
+    let noto: Vec<FamilyId> =
+        fonts.register_fonts(Blob::new(std::sync::Arc::new(FONT)), None).into_iter().map(|(family, _)| family).collect();
+    // Ceux du système restent derrière, pour un emoji plus récent que cette police.
+    let others: Vec<FamilyId> = fonts.generic_families(GenericFamily::Emoji).collect();
+    fonts.set_generic_families(GenericFamily::Emoji, noto.iter().copied().chain(others));
+    // Juste après la police du texte, qui garde les chiffres (Noto en a aussi, pour « 1️⃣ ») : sous
+    // Linux, d'autres polices viennent ensuite, avec des emojis en noir et blanc.
+    for generic in [GenericFamily::SystemUi, GenericFamily::SansSerif] {
+        let mut families: Vec<FamilyId> = fonts.generic_families(generic).collect();
+        if !families.is_empty() {
+            families.splice(1..1, noto.iter().copied());
+            fonts.set_generic_families(generic, families.into_iter());
+        }
+    }
+}
+
 pub fn init(main: &MainWindow, cmd: UnboundedSender<Cmd>, settings: Settings, updated: bool) {
     let conv_model = Rc::new(VecModel::default());
     main.set_conversations(ModelRc::from(conv_model.clone()));
@@ -5006,7 +5028,7 @@ fn msg_item(m: &Message, conv: &Conversation) -> MsgItem {
         quote: Default::default(),
         quote_author: Default::default(),
         quote_loaded: false,
-        reactions: reactions(m).into(),
+        reactions: ModelRc::new(VecModel::from(reactions(m))),
         my_reaction: my_reaction(m, conv).into(),
         ours,
         notice,
@@ -5024,20 +5046,22 @@ fn msg_item(m: &Message, conv: &Conversation) -> MsgItem {
     }
 }
 
-/// Réactions à un message : « 👍 2  ❤️ », le nombre seulement à partir de deux personnes.
-fn reactions(m: &Message) -> String {
+/// Réactions à un message, avec leur nombre à partir de deux personnes.
+fn reactions(m: &Message) -> Vec<ReactionItem> {
     m.reactions
         .iter()
         // Réaction par une image (photomoji, autocollant) : pas d'emoji, ou l'identifiant de l'image à
         // sa place (un emoji n'est jamais fait que de lettres et de chiffres simples). L'image reste
         // dans le téléphone (adresse « content:// ») : rien à montrer, comme Messages pour le web.
         .filter(|g| !g.participant_ids.is_empty() && g.custom_id.is_none() && !g.emoji.is_ascii())
-        .map(|g| match g.participant_ids.len() {
-            1 => g.emoji.clone(),
-            n => format!("{} {n}", g.emoji),
+        .map(|g| ReactionItem {
+            emoji: g.emoji.as_str().into(),
+            count: match g.participant_ids.len() {
+                1 => Default::default(),
+                n => n.to_string().into(),
+            },
         })
-        .collect::<Vec<_>>()
-        .join("  ")
+        .collect()
 }
 
 /// Notre réaction à un message (vide : aucune).
@@ -5414,13 +5438,14 @@ mod tests {
         };
         // Réaction retirée (plus personne) : rien.
         let m = Message { reactions: vec![group("👍", 2), group("❤️", 1), group("😮", 0)], ..Default::default() };
-        assert_eq!(reactions(&m), "👍 2  ❤️");
-        assert_eq!(reactions(&Message::default()), "");
+        let item = |emoji: &str, count: &str| ReactionItem { emoji: emoji.into(), count: count.into() };
+        assert_eq!(reactions(&m), [item("👍", "2"), item("❤️", "")]);
+        assert_eq!(reactions(&Message::default()), []);
         // Photomoji : l'identifiant de l'image arrive à la place de l'emoji.
         let m = Message { reactions: vec![group("01234567-89ab-cdef-0123-456789abcdef", 1), group("1️⃣", 1)], ..Default::default() };
-        assert_eq!(reactions(&m), "1️⃣");
+        assert_eq!(reactions(&m), [item("1️⃣", "")]);
         let m = Message { reactions: vec![group("01234567-89ab-cdef-0123-456789abcdef", 1)], ..Default::default() };
-        assert_eq!(reactions(&m), "");
+        assert_eq!(reactions(&m), []);
 
         let conv = Conversation { name: "Emma".into(), ..Default::default() };
         let reply = || MsgItem { quote_id: "m1".into(), ..Default::default() };

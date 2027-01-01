@@ -39,6 +39,12 @@ export struct MediaItem {
     last: bool,
 }
 
+export struct ReactionItem {
+    emoji: string,
+    // À partir de deux personnes ("" : une seule).
+    count: string,
+}
+
 export struct MsgItem {
     id: string,
     // Texte brut (vide : pas de bulle de texte) et le même avec ses liens cliquables.
@@ -56,8 +62,8 @@ export struct MsgItem {
     quote-author: string,
     quote: string,
     quote-loaded: bool,
-    // Réactions : « 👍 2  ❤️ », et la nôtre s'il y en a une.
-    reactions: string,
+    // Réactions, et la nôtre s'il y en a une.
+    reactions: [ReactionItem],
     my-reaction: string,
     // On peut y répondre et y réagir (RCS, message arrivé chez le destinataire ou chez nous).
     can-answer: bool,
@@ -1903,28 +1909,6 @@ component ChatPane inherits Rectangle {
                             }
                             }
                         }
-                        // Réactions reçues ou données.
-                        if m.reactions != "": HorizontalLayout {
-                            alignment: m.ours ? end : start;
-                            Rectangle {
-                                height: 24px;
-                                border-radius: 12px;
-                                border-width: 1px;
-                                border-color: Palette.border;
-                                background: Palette.alternate-background;
-                                HorizontalLayout {
-                                    padding-left: 8px;
-                                    padding-right: 8px;
-                                    Text {
-                                        text: m.reactions;
-                                        font-size: 13px;
-                                        color: Palette.alternate-foreground;
-                                        vertical-alignment: center;
-                                        overflow: elide;
-                                    }
-                                }
-                            }
-                        }
                         // Même contour vide pour tout ce qui ne peut pas être montré ici. Texte hors
                         // mise en page, comme celui des bulles.
                         if m.note != "": Rectangle {
@@ -1948,6 +1932,51 @@ component ChatPane inherits Rectangle {
                                         font-italic: true;
                                         color: Theme.muted;
                                         wrap: word-wrap;
+                                    }
+                                }
+                            }
+                        }
+                        // Réactions reçues ou données : pastille à cheval sur le bas de la bulle, du
+                        // côté du vide, comme Messages. Elle ne mord que sur la marge d'une bulle de
+                        // texte (6 px), pour laisser voir l'heure, et se place sous tout le reste
+                        // (image, fichier, « Copier », « Ajouter à l'agenda »). Plus large que la
+                        // bulle, elle en dépasse, sans l'élargir.
+                        if m.reactions.length > 0: Rectangle {
+                            property <bool> over: m.text != "" && m.code == "" && m.event == "" && m.note == "";
+                            min-width: 0px;
+                            height: over ? 19px : 28px;
+                            Rectangle {
+                                x: m.ours ? min(6px, parent.width - self.width) : max(0px, parent.width - self.width - 6px);
+                                y: parent.height - self.height;
+                                width: max(28px, list.preferred-width);
+                                height: 28px;
+                                border-radius: 14px;
+                                background: Theme.dark ? Palette.background : white;
+                                drop-shadow-blur: 5px;
+                                drop-shadow-offset-y: 2px;
+                                drop-shadow-color: #00000033;
+                                list := HorizontalLayout {
+                                    padding-left: 4px;
+                                    padding-right: 4px;
+                                    spacing: 4px;
+                                    for r in m.reactions: HorizontalLayout {
+                                        padding-right: r.count != "" ? 4px : 0px;
+                                        spacing: 2px;
+                                        // Police nommée : sinon ♥️ ou ☺️, que la police du texte
+                                        // contient aussi, seraient en noir et blanc.
+                                        Text {
+                                            text: r.emoji;
+                                            font-family: "RCSTalk Noto Emoji";
+                                            font-size: 16px;
+                                            horizontal-alignment: center;
+                                            vertical-alignment: center;
+                                        }
+                                        if r.count != "": Text {
+                                            text: r.count;
+                                            font-size: 13px;
+                                            color: Palette.foreground;
+                                            vertical-alignment: center;
+                                        }
                                     }
                                 }
                             }

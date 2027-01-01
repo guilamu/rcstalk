@@ -186,7 +186,7 @@ cargo build --release
 On Linux, it takes Rust and the WebKitGTK 4.1 development files (`libwebkit2gtk-4.1-dev` on Debian and Ubuntu).
 `linux/make-appimage.sh` then packages the AppImage.
 
-The executable is `target/release/rcstalk.exe`, about 17 MB. The
+The executable is `target/release/rcstalk.exe`, about 22 MB. The
 release build uses full LTO and takes a few minutes. A demo mode with fictitious data
 (no phone needed) produced the screenshots:
 
@@ -195,6 +195,15 @@ rcstalk --demo [--dark] [--no-taskbar] [--shots <folder>]
 ```
 
 ## Changelog
+
+### 0.1.40 (2027-01-01)
+
+**Changed**
+
+- Emoji now look the same as on an Android phone and in Google Messages for web: RCSTalk comes with Google's
+  [Noto emoji](https://github.com/googlefonts/noto-emoji) instead of using those of Windows. The program grows by about
+  5 MB.
+- Reactions are larger, and sit on the edge of the message, as in Google Messages.
 
 ### 0.1.39 (2026-12-31)
 
@@ -686,3 +695,6 @@ of Google LLC. Use at your own risk.
 library it builds on.
 
 The icons above the conversation list come from [Tabler Icons](https://tabler.io/icons) (MIT License).
+
+The emoji come from [Noto Emoji](https://github.com/googlefonts/noto-emoji), Copyright 2022 Google Inc.
+([SIL Open Font License 1.1](ui/fonts/LICENSE)). The font in `ui/fonts` holds the same drawings in a smaller size.

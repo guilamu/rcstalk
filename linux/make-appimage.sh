@@ -20,6 +20,7 @@ command -v "$tool" >/dev/null || { echo "appimagetool not found: set APPIMAGETOO
 rm -rf "$dir"
 install -D target/release/rcstalk "$dir/usr/bin/rcstalk"
 install -D linux/AppRun "$dir/AppRun"
+install -D -m 644 ui/fonts/LICENSE "$dir/usr/share/doc/rcstalk/LICENSE-NotoEmoji.txt"
 install -D -m 644 linux/rcstalk.desktop "$dir/usr/share/applications/rcstalk.desktop"
 install -D -m 644 linux/rcstalk.desktop "$dir/rcstalk.desktop"
 # appimagetool wants a PNG. If ui/icons/app.svg changes: rsvg-convert -w 256 -h 256 (or any other tool).
