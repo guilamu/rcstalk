@@ -2,7 +2,7 @@
 
 **A native, lightweight portable Windows client for your phone's SMS and RCS, in small windows inspired by Google Talk.**
 
-**Current version: v0.1.39** · [Download for Windows](https://github.com/guilamu/rcstalk/releases/latest) (portable .exe) · [Linux](#linux-experimental) (experimental)
+**Current version: v0.1.41** · [Download for Windows](https://github.com/guilamu/rcstalk/releases/latest) (portable .exe) · [Linux](#linux-experimental) (experimental)
 
 ![RCSTalk: conversation list, a conversation, a separate group window, a new conversation and an alert](captures/rcstalk.png)
 
@@ -131,8 +131,8 @@ about an unsigned executable: choose "More info", then "Run anyway".
 
 ### Linux (experimental)
 
-The Linux version is **experimental**. It comes from [@alexcarman](https://github.com/alexcarman), who tests
-it on Arch-based systems: the author of RCSTalk does not use Linux. Please say which
+The Linux version is **experimental**. It was started by [@alexcarman](https://github.com/alexcarman), who tests it on
+Ubuntu, Fedora, Linux Mint, Omarchy and CachyOS: the author of RCSTalk does not use Linux. Please say which
 distribution and desktop you use when you [report a problem](https://github.com/guilamu/rcstalk/issues).
 
 1. Download `rcstalk-…-x86_64.AppImage` and `install.sh` from the
@@ -203,6 +203,11 @@ rcstalk --demo [--dark] [--no-taskbar] [--shots <folder>]
 ## Changelog
 
 ### 0.1.41 (2027-01-01)
+
+**Added**
+
+- First experimental [Linux version](https://github.com/guilamu/rcstalk#linux-experimental), started and tested by
+  [@alexcarman](https://github.com/alexcarman).
 
 **Changed**
 
