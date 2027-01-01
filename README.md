@@ -157,6 +157,12 @@ rcstalk --demo [--dark] [--no-taskbar] [--shots <folder>]
 
 ## Changelog
 
+### 0.1.41 (2027-01-01)
+
+**Changed**
+
+- Smaller program: about 22 MB instead of 24 MB, with the same features, speed and memory use.
+
 ### 0.1.40 (2027-01-01)
 
 **Changed**
