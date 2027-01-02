@@ -460,6 +460,7 @@ fn msg(conv: &str, id: &str, sender: &str, days: u64, minutes: u32, text: Option
         sender_id: sender.into(),
         timestamp: at(days, minutes / 60, minutes % 60),
         status: if ours { MessageStatus::READ } else { MessageStatus::RECEIVED_DELIVERED },
+        encrypted: conv == "mom" || conv == "emma",
         parts,
         ..Message::default()
     }

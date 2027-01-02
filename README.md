@@ -206,6 +206,10 @@ rcstalk --demo [--dark] [--no-taskbar] [--shots <folder>]
 
 ### 0.1.43 (2027-01-02)
 
+**Added**
+
+- A lock next to the time of end-to-end encrypted messages (RCS), as in Google Messages.
+
 **Fixed**
 
 - ❤️, ♥️ and ☺️ are now in color with every system font: some made them white in messages and in the "React" menu.

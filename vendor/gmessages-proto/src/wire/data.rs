@@ -152,7 +152,7 @@ message! {
         3 => sub_code: I64,
         4 => error: Str,
         5 => status_text: Str,
-        6 => unknown6: I64,
+        6 => encrypted: Bool,
     }
 
     pub struct ReactionGroup {

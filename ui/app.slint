@@ -92,6 +92,8 @@ export struct MsgItem {
     // Nos messages : "sent" (une coche), "delivered" (deux coches), "read" (deux coches
     // claires), "" (rien : en cours, échec, ou message reçu).
     receipt: string,
+    // Chiffré de bout en bout (RCS) : cadenas à côté de l'heure.
+    encrypted: bool,
     // Texte suivi de lettres jamais dessinées, de la largeur de l'heure et des coches : sa
     // taille est celle de la bulle qui les contient (vide sans heure).
     room: styled-text,
@@ -182,11 +184,12 @@ component Muted inherits Text {
     color: Theme.muted;
 }
 
-// Heure d'un message et, pour les nôtres, coches : envoyé, une ; distribué, deux ; lu, deux
+// Heure d'un message, cadenas s'il est chiffré de bout en bout et, pour les nôtres, coches : envoyé, une ; distribué, deux ; lu, deux
 // pleines. Même taille que `room` dans ui.rs (TIME_ROOM, TIME_ROOM_RECEIPT).
 component TimeStamp inherits Rectangle {
     in property <string> time;
     in property <string> receipt;
+    in property <bool> encrypted;
     // Couleur du texte de la bulle ; l'heure et les coches non lues sont atténuées.
     in property <brush> ink: Palette.foreground;
     in property <float> faded: 0.70;
@@ -199,6 +202,17 @@ component TimeStamp inherits Rectangle {
             font-size: 11px;
             color: root.ink.with-alpha(root.faded);
             vertical-alignment: center;
+        }
+        if root.encrypted: VerticalLayout {
+            alignment: center;
+            Image {
+                source: @image-url("icons/lock.svg");
+                width: 12px;
+                height: 12px;
+                colorize: root.ink.with-alpha(root.faded);
+                accessible-role: image;
+                accessible-label: @tr("End-to-end encrypted");
+            }
         }
         if root.receipt != "": VerticalLayout {
             alignment: center;
@@ -1694,6 +1708,7 @@ component ChatPane inherits Rectangle {
                                         y: 2px;
                                         time: m.time;
                                         receipt: m.receipt;
+                                        encrypted: m.encrypted;
                                         ink: white;
                                         faded: 0.85;
                                     }
@@ -1772,6 +1787,7 @@ component ChatPane inherits Rectangle {
                                         TimeStamp {
                                             time: m.time;
                                             receipt: m.receipt;
+                                            encrypted: m.encrypted;
                                             ink: m.ours ? Palette.accent-foreground : Palette.alternate-foreground;
                                             faded: m.ours ? 0.80 : 0.70;
                                         }
@@ -1864,6 +1880,7 @@ component ChatPane inherits Rectangle {
                                         y: parent.height - self.height;
                                         time: m.time;
                                         receipt: m.receipt;
+                                        encrypted: m.encrypted;
                                         ink: m.ours ? Palette.accent-foreground : Palette.alternate-foreground;
                                         faded: m.ours ? 0.80 : 0.70;
                                     }
@@ -2024,6 +2041,7 @@ component ChatPane inherits Rectangle {
                                 TimeStamp {
                                     time: m.time;
                                     receipt: m.receipt;
+                                    encrypted: m.encrypted;
                                 }
                             }
                         }

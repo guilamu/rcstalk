@@ -185,6 +185,7 @@
   {"en":"Read","fr":"Lu","es":"Leído"},
   {"en":"Delivered","fr":"Distribué","es":"Entregado"},
   {"en":"Sent","fr":"Envoyé","es":"Enviado"},
+  {"en":"End-to-end encrypted","fr":"Chiffré de bout en bout","es":"Cifrado de extremo a extremo"},
   {"en":"Clear search","fr":"Effacer la recherche","es":"Borrar la búsqueda"},
   {"en":"Undo","fr":"Annuler","es":"Deshacer"},
   {"en":"Redo","fr":"Rétablir","es":"Rehacer"},

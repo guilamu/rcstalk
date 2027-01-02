@@ -4429,6 +4429,8 @@ fn request_local_image(chat: &mut Chat, o: &Outgoing, cmd: &UnboundedSender<Cmd>
 
 /// Image trop étroite pour porter l'heure (en points) : elle va dessous.
 const TIME_ON_IMAGE_MIN: f32 = 110.0;
+/// Largeur en plus avec le cadenas (3 + 12).
+const LOCK_WIDTH: f32 = 15.0;
 
 /// Pièces jointes d'une ligne, d'après la mémoire de la conversation.
 fn decorate(chat: &mut Chat, item: &mut MsgItem) {
@@ -4471,7 +4473,8 @@ fn decorate(chat: &mut Chat, item: &mut MsgItem) {
             row.file = media::file_label(m, coming).into();
         }
         if row.last {
-            item.time_below = item.text.is_empty() && row.kind == "image" && row.img_w < TIME_ON_IMAGE_MIN;
+            let min = TIME_ON_IMAGE_MIN + if item.encrypted { LOCK_WIDTH } else { 0.0 };
+            item.time_below = item.text.is_empty() && row.kind == "image" && row.img_w < min;
         }
         row.key = key.into();
         if n >= a.rows.row_count() {
@@ -4665,9 +4668,10 @@ fn label_rows(chat: &Chat, rows: std::ops::Range<usize>) {
 /// seule, ou avec les coches. Des lettres et non des espaces, qui ne comptent pas en fin de
 /// ligne, ni des chiffres, qui allongeraient un numéro de téléphone. Largeurs pour le texte
 /// de 12 px (taille par défaut) : 35 et 58 px, soit l'heure (26), les coches (3 + 20) et 8 à
-/// 9 px d'écart avec le texte.
+/// 9 px d'écart avec le texte. Le cadenas (3 + 12) prend deux lettres de plus.
 const TIME_ROOM: &str = " nnnnr";
 const TIME_ROOM_RECEIPT: &str = " nnnnnnnn";
+const TIME_ROOM_LOCK: &str = "nn";
 
 /// Pose la date et l'heure d'une ligne, avec la place de l'heure dans la bulle.
 fn set_labels(item: &mut MsgItem, day: String, time: String) {
@@ -4675,7 +4679,8 @@ fn set_labels(item: &mut MsgItem, day: String, time: String) {
         Default::default()
     } else {
         let room = if item.receipt.is_empty() { TIME_ROOM } else { TIME_ROOM_RECEIPT };
-        media::styled_body(&format!("{}{room}", item.text))
+        let lock = if item.encrypted { TIME_ROOM_LOCK } else { "" };
+        media::styled_body(&format!("{}{room}{lock}", item.text))
     };
     item.day = day.into();
     item.time = time.into();
@@ -4705,6 +4710,8 @@ fn labels(
                 || day_of(nts) != day_of(ts)
                 // Groupes : le nom de l'auteur change.
                 || nx.meta != item.meta
+                // Le cadenas suit l'heure : il ne doit pas parler pour un message qui n'en a pas.
+                || nx.encrypted != item.encrypted
         }
     };
     let time = if item.notice || !run_ends {
@@ -5043,6 +5050,8 @@ fn msg_item(m: &Message, conv: &Conversation) -> MsgItem {
         hit: false,
         current: false,
         receipt: receipt(m).into(),
+        // Pas avant que le téléphone l'ait confirmé, ni sur un message pas parti.
+        encrypted: m.encrypted && !notice && !local && !m.is_pending() && !m.status.is_not_sent(),
     }
 }
 
@@ -5375,6 +5384,10 @@ mod tests {
         item.receipt = "sent".into();
         set_labels(&mut item, String::new(), "21:54".into());
         assert_eq!(item.room, media::styled_body("Hi nnnnnnnn"));
+        // Et celle du cadenas.
+        item.encrypted = true;
+        set_labels(&mut item, String::new(), "21:54".into());
+        assert_eq!(item.room, media::styled_body("Hi nnnnnnnnnn"));
         // Sans heure, ou sans texte (image seule) : rien.
         set_labels(&mut item, String::new(), String::new());
         assert_eq!(item.room, slint::StyledText::default());

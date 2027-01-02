@@ -1058,6 +1058,9 @@ pub struct Message {
     pub status_error: String,
     /// Text to show for system notices.
     pub status_text: String,
+    /// End-to-end encrypted (RCS): Google Messages shows a lock next to the time.
+    #[serde(default)]
+    pub encrypted: bool,
     /// Content.
     pub parts: Vec<MessagePart>,
     /// 1 SMS, 2 MMS downloaded, 3 MMS not downloaded, 4 RCS (believed).
@@ -1139,6 +1142,7 @@ impl From<wire::Message> for Message {
             status_sub_code: st.sub_code,
             status_error: st.error,
             status_text: st.status_text,
+            encrypted: st.encrypted,
             parts: m.parts.into_iter().map(Into::into).collect(),
             transport: m.transport,
             tmp_id: non_empty(m.tmp_id),
@@ -1512,6 +1516,17 @@ mod tests {
         assert_eq!((m.id.as_str(), m.conversation_id.as_str()), ("m9", "12"));
         let m: Message = wire::Message::default().into();
         assert_eq!((m.id.as_str(), m.conversation_id.as_str()), ("", ""));
+    }
+
+    #[test]
+    fn encrypted_flag_is_read_from_the_status() {
+        use crate::codec::from_binary;
+        // Message { 4: status { 2: 100, 6: true } }, then without field 6.
+        let m = from_binary::<wire::Message>(&[0x22, 4, 0x10, 100, 0x30, 1]).unwrap();
+        assert!(Message::from(m).encrypted);
+        let m = from_binary::<wire::Message>(&[0x22, 2, 0x10, 100]).unwrap();
+        assert!(!Message::from(m).encrypted);
+        assert!(!Message::from(wire::Message::default()).encrypted);
     }
 
     #[test]
