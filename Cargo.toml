@@ -1,6 +1,6 @@
 [package]
 name = "rcstalk"
-version = "0.1.42"
+version = "0.1.43"
 edition = "2024"
 license = "AGPL-3.0-only"
 default-run = "rcstalk"
@@ -118,3 +118,6 @@ opt-level = 3
 # passe à une autre version de icu_segmenter_data (Cargo prévient : « patch was not used »).
 [patch.crates-io]
 icu_segmenter_data = { path = "vendor/icu_segmenter_data" }
+# Copie avec une ligne changée : un emoji prend d'abord la police d'emojis (❤ blanc sinon, quand la
+# police du texte en a un). Même remarque.
+parley = { path = "vendor/parley" }
