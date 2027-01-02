@@ -15,6 +15,7 @@
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -134,6 +135,41 @@ fn botguard_script() -> String {
     )
 }
 
+/// La page Messages, une fois la personne connectée, demande elle-même au téléphone de s'associer :
+/// deux demandes et deux emojis, avec celle de RCSTalk. Sa première requête d'association reste donc
+/// sans réponse. Si Google la renomme, la page redevient simplement comme avant.
+/// La page du jeton, intacte puisqu'il atteste d'un navigateur normal, est juste masquée : elle
+/// n'affiche que des données brutes.
+const HOLD_PAIRING_JS: &str = r#"(() => {
+  if (window !== window.top || location.hostname !== 'messages.google.com') return;
+  if (location.pathname === '/web/config') {
+    const hide = () => document.documentElement?.style.setProperty('visibility', 'hidden');
+    hide();
+    document.addEventListener('DOMContentLoaded', hide);
+    return;
+  }
+  const pairing = url => String(url).includes('/SignInGaia');
+  const xhr = XMLHttpRequest.prototype;
+  const { open, send } = xhr;
+  const { fetch } = window;
+  const held = new WeakSet();
+  xhr.open = function (method, url) {
+    if (pairing(url)) held.add(this); else held.delete(this);
+    return open.apply(this, arguments);
+  };
+  xhr.send = function () {
+    if (!held.has(this)) return send.apply(this, arguments);
+  };
+  window.fetch = function (input) {
+    return pairing(input?.url ?? input) ? new Promise(() => {}) : fetch.apply(window, arguments);
+  };
+})();"#;
+
+/// Page sans programme, du même site : le jeton s'y fabrique, et la page Messages est déchargée.
+const TOKEN_PAGE: &str = "https://messages.google.com/web/config";
+/// Page du jeton toujours pas chargée : on l'y fabrique quand même, le script sait s'en passer.
+const TOKEN_PAGE_WAIT: Duration = Duration::from_secs(10);
+
 /// Délai maximal pour le jeton (le script abandonne lui-même à 25 s).
 const BOTGUARD_WAIT: Duration = Duration::from_secs(40);
 
@@ -228,6 +264,8 @@ pub fn run_window(renew: bool) -> ! {
     let loaded_slot = loaded.clone();
     let host: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
     let host_slot = host.clone();
+    let token_page = Arc::new(AtomicBool::new(false));
+    let token_page_slot = token_page.clone();
     // Compte déjà connecté un jour dans ce profil : on passe par la page de connexion, qui ne
     // renvoie vers Messages qu'avec des cookies valables. Ouverte directement, Messages pourrait
     // s'afficher un instant avec les cookies périmés.
@@ -235,7 +273,11 @@ pub fn run_window(renew: bool) -> ! {
     let mut context = wry::WebContext::new(profile_dir());
     let builder = WebViewBuilder::new_with_web_context(&mut context)
         .with_url(if renew || known { RENEW_START } else { START })
-        .with_on_page_load_handler(move |event, _| {
+        .with_initialization_script(HOLD_PAIRING_JS)
+        .with_on_page_load_handler(move |event, url| {
+            if url == TOKEN_PAGE && matches!(event, wry::PageLoadEvent::Finished) {
+                token_page_slot.store(true, Ordering::Relaxed);
+            }
             if let Ok(mut g) = loaded_slot.lock() {
                 *g = matches!(event, wry::PageLoadEvent::Finished).then(Instant::now);
             }
@@ -269,6 +311,7 @@ pub fn run_window(renew: bool) -> ! {
     let started_at = Instant::now();
     let period = Duration::from_millis(1500);
     let mut first_seen: Option<Instant> = None;
+    let mut token_page_opened: Option<Instant> = None;
     let mut botguard_started: Option<Instant> = None;
     let mut cookies_ready: Option<BTreeMap<String, String>> = None;
     let identity: Arc<Mutex<Option<Identity>>> = Arc::new(Mutex::new(None));
@@ -349,7 +392,14 @@ pub fn run_window(renew: bool) -> ! {
                     }
                     cookies_ready = Some(map);
                 }
-                // 2. Fabriquer le jeton BotGuard dans la page, juste avant de partir.
+                // 2. Fabriquer le jeton BotGuard, sur une page à part, juste avant de partir.
+                let opened = *token_page_opened.get_or_insert_with(|| {
+                    let _ = view.load_url(TOKEN_PAGE);
+                    Instant::now()
+                });
+                if !token_page.load(Ordering::Relaxed) && opened.elapsed() < TOKEN_PAGE_WAIT {
+                    return;
+                }
                 let started = *botguard_started.get_or_insert_with(|| {
                     let _ = view.evaluate_script(&botguard_script());
                     Instant::now()
