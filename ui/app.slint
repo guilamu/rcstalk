@@ -115,6 +115,8 @@ export global Prefs {
     // Fenêtre principale toujours au premier plan.
     in-out property <bool> main-on-top;
     in-out property <bool> start-with-windows;
+    // Faux sous Linux : seul un libellé change.
+    in property <bool> on-windows: true;
     in-out property <bool> start-in-tray;
     in-out property <bool> tray-enabled;
     in-out property <bool> monochrome-icon;
@@ -2399,7 +2401,7 @@ component SettingsPane inherits Rectangle {
                         checked <=> Prefs.main-on-top;
                     }
                     PrefCheck {
-                        text: @tr("Launch at Windows startup");
+                        text: Prefs.on-windows ? @tr("Launch at Windows startup") : @tr("Launch when I log in");
                         checked <=> Prefs.start-with-windows;
                     }
                 }

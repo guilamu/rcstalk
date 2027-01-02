@@ -90,7 +90,11 @@ const APP_ICON: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/tray.rgba"));
 
 impl Tray {
     pub fn new(monochrome: bool, dot: bool) -> Option<Tray> {
+        // Linux : certains bureaux montrent au survol le titre, ou l'identifiant, qui vaut sinon
+        // le numéro du processus.
         let icon = TrayIconBuilder::new()
+            .with_id("rcstalk")
+            .with_title("RCSTalk")
             .with_icon(draw(monochrome, dot))
             .with_tooltip("RCSTalk")
             .with_menu_on_left_click(false)

@@ -180,9 +180,12 @@ pub fn safe_file_name(name: &str, mime: &str) -> String {
 }
 
 /// Dossier des fichiers ouverts (copies temporaires).
+#[cfg(windows)]
 pub fn temp_dir() -> PathBuf {
     std::env::temp_dir().join("RCSTalk")
 }
+#[cfg(target_os = "linux")]
+pub use crate::win::temp_dir;
 
 /// Efface les copies de fichiers ouverts : au démarrage, en quittant et à la dissociation.
 /// Un fichier encore ouvert et verrouillé est laissé pour la fois suivante.
@@ -253,10 +256,20 @@ pub fn size_label(bytes: i64) -> String {
 
 /// Copie un code à usage unique : ni l'historique de Windows (Win+V), ni sa synchronisation entre
 /// appareils ne le gardent.
+#[cfg(windows)]
 pub fn copy_code(code: &str) {
     use arboard::SetExtWindows;
     if let Ok(mut cb) = arboard::Clipboard::new() {
         let _ = cb.set().exclude_from_history().exclude_from_cloud().text(code.to_string());
+    }
+}
+
+/// Copie un code à usage unique : marqué comme un mot de passe, l'historique de KDE ne le garde pas.
+#[cfg(target_os = "linux")]
+pub fn copy_code(code: &str) {
+    use arboard::SetExtLinux;
+    if let Ok(mut cb) = arboard::Clipboard::new() {
+        let _ = cb.set().exclude_from_history().text(code.to_string());
     }
 }
 
@@ -271,14 +284,18 @@ pub fn only_a_code(text: &str) -> bool {
 /// Contenu du presse-papiers mis de côté : chaque format avec ses octets, dans l'ordre. Mise en
 /// forme, « couper » de l'Explorateur et exclusions de l'historique (mots de passe) sont des
 /// formats comme les autres : tout revient tel quel.
+#[cfg(windows)]
 pub struct Kept(Vec<(u32, Vec<u8>)>);
 
 /// Au-delà, on ne met pas de côté.
+#[cfg(windows)]
 const KEPT_MAX: usize = 256 << 20;
 
 /// Presse-papiers ouvert, refermé à la fin. Une autre application peut le tenir un instant.
+#[cfg(windows)]
 struct OpenedClipboard;
 
+#[cfg(windows)]
 impl OpenedClipboard {
     fn new() -> Option<Self> {
         use windows_sys::Win32::System::DataExchange::OpenClipboard;
@@ -292,6 +309,7 @@ impl OpenedClipboard {
     }
 }
 
+#[cfg(windows)]
 impl Drop for OpenedClipboard {
     fn drop(&mut self) {
         unsafe { windows_sys::Win32::System::DataExchange::CloseClipboard() };
@@ -300,12 +318,14 @@ impl Drop for OpenedClipboard {
 
 /// Formats dont le contenu n'est pas un bloc de mémoire (images GDI, palettes, formats privés).
 /// Windows refait lui-même l'image à partir de `CF_DIB`.
+#[cfg(windows)]
 fn not_memory(format: u32) -> bool {
     // CF_BITMAP, CF_METAFILEPICT, CF_PALETTE, CF_ENHMETAFILE, puis CF_OWNERDISPLAY…CF_GDIOBJLAST.
     matches!(format, 2 | 3 | 9 | 14 | 0x80..=0x8E | 0x200..=0x3FF)
 }
 
 /// Numéro d'un format désigné par son nom.
+#[cfg(windows)]
 fn named_format(name: &str) -> u32 {
     let name: Vec<u16> = name.encode_utf16().chain([0]).collect();
     // SAFETY : chaîne terminée par un zéro, valable pendant l'appel.
@@ -314,6 +334,7 @@ fn named_format(name: &str) -> u32 {
 
 /// Met de côté ce que contient le presse-papiers. `None` : illisible pour l'instant, trop gros,
 /// ou rien que l'on saurait remettre.
+#[cfg(windows)]
 pub fn keep_clipboard() -> Option<Kept> {
     use windows_sys::Win32::System::DataExchange::{EnumClipboardFormats, GetClipboardData};
     use windows_sys::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
@@ -365,6 +386,7 @@ pub fn keep_clipboard() -> Option<Kept> {
 }
 
 /// Remet dans le presse-papiers ce qui avait été mis de côté.
+#[cfg(windows)]
 pub fn restore_clipboard(kept: Kept) {
     use windows_sys::Win32::Foundation::GlobalFree;
     use windows_sys::Win32::System::DataExchange::{EmptyClipboard, SetClipboardData};
@@ -409,11 +431,21 @@ pub fn copy_image(bytes: &[u8]) -> bool {
 }
 
 /// Texte du presse-papiers.
+#[cfg(windows)]
 pub fn clipboard_text() -> Option<String> {
     arboard::Clipboard::new().ok()?.get_text().ok()
 }
 
+/// Dernier texte sélectionné à la souris ou au clavier, dans n'importe quelle application : sous
+/// X11, il se lit sans passer par le presse-papiers.
+#[cfg(target_os = "linux")]
+pub fn selected_text() -> Option<String> {
+    use arboard::GetExtLinux;
+    arboard::Clipboard::new().ok()?.get().clipboard(arboard::LinuxClipboardKind::Primary).text().ok()
+}
+
 /// Vide le presse-papiers ; faux s'il n'a pas pu l'être.
+#[cfg(windows)]
 pub fn clear_clipboard() -> bool {
     arboard::Clipboard::new().is_ok_and(|mut cb| cb.clear().is_ok())
 }
@@ -463,6 +495,7 @@ pub fn clipboard_image() -> Option<(usize, usize, Vec<u8>)> {
 
 /// Le presse-papiers contient du texte (prioritaire sur une image copiée avec lui).
 /// Simple question à Windows, sans lire le contenu.
+#[cfg(windows)]
 pub fn clipboard_has_text() -> bool {
     use windows_sys::Win32::System::DataExchange::IsClipboardFormatAvailable;
     const CF_TEXT: u32 = 1;
@@ -470,7 +503,13 @@ pub fn clipboard_has_text() -> bool {
     unsafe { IsClipboardFormatAvailable(CF_UNICODETEXT) != 0 || IsClipboardFormatAvailable(CF_TEXT) != 0 }
 }
 
+#[cfg(target_os = "linux")]
+pub fn clipboard_has_text() -> bool {
+    arboard::Clipboard::new().is_ok_and(|mut cb| cb.get_text().is_ok())
+}
+
 /// Le presse-papiers contient une image (sans la lire).
+#[cfg(windows)]
 pub fn clipboard_has_image() -> bool {
     use windows_sys::Win32::System::DataExchange::IsClipboardFormatAvailable;
     const CF_BITMAP: u32 = 2;
@@ -481,6 +520,12 @@ pub fn clipboard_has_image() -> bool {
             || IsClipboardFormatAvailable(CF_DIBV5) != 0
             || IsClipboardFormatAvailable(CF_BITMAP) != 0
     }
+}
+
+/// Ici, le savoir oblige à la lire : `clipboard_image`, appelée juste après, le dira.
+#[cfg(target_os = "linux")]
+pub fn clipboard_has_image() -> bool {
+    true
 }
 
 /// Libellé d'une pièce jointe qui n'est pas une image : « photo.pdf · 340 Ko »,
@@ -667,6 +712,7 @@ mod tests {
     /// Mise de côté puis remise : le texte, sa mise en forme et l'exclusion de l'historique
     /// reviennent à l'octet près. (Sans presse-papiers disponible, rien à vérifier.)
     #[test]
+#[cfg(windows)]
     fn presse_papiers_remis() {
         use arboard::SetExtWindows;
         let Some(before) = keep_clipboard() else { return };
@@ -768,20 +814,23 @@ mod tests {
 
     #[test]
     fn copies_effacees() {
-        use std::os::windows::fs::OpenOptionsExt;
         let dir = std::env::temp_dir().join(format!("rcstalk-test-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("sous-dossier")).unwrap();
         for f in ["a.jpg", "b (2).pdf", "ouvert.mp4", "sous-dossier/garde.txt"] {
             std::fs::write(dir.join(f), "x").unwrap();
         }
-        // Verrouillé, comme par un lecteur vidéo : laissé, sans empêcher le reste.
-        let open = std::fs::OpenOptions::new().read(true).share_mode(1).open(dir.join("ouvert.mp4")).unwrap();
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            // Verrouillé, comme par un lecteur vidéo : laissé, sans empêcher le reste.
+            let open = std::fs::OpenOptions::new().read(true).share_mode(1).open(dir.join("ouvert.mp4")).unwrap();
+            clear_files(&dir);
+            assert!(!dir.join("a.jpg").exists() && !dir.join("b (2).pdf").exists());
+            assert!(dir.join("ouvert.mp4").exists());
+            drop(open);
+        }
         clear_files(&dir);
-        assert!(!dir.join("a.jpg").exists() && !dir.join("b (2).pdf").exists());
-        assert!(dir.join("ouvert.mp4").exists());
-        drop(open);
-        clear_files(&dir);
-        assert!(!dir.join("ouvert.mp4").exists());
+        assert!(!dir.join("a.jpg").exists() && !dir.join("ouvert.mp4").exists());
         assert!(dir.join("sous-dossier/garde.txt").exists());
         std::fs::remove_dir_all(dir.join("sous-dossier")).unwrap();
         clear_files(&dir);

@@ -8,7 +8,8 @@ RCSTalk communicates with Google's servers to sign you in, pair with your phone,
 your messages and files. Google handles this data under its own
 [privacy policy](https://policies.google.com/privacy). The sign-in window uses Microsoft Edge
 WebView2, which is covered by
-[Microsoft's privacy statement](https://privacy.microsoft.com/privacystatement).
+[Microsoft's privacy statement](https://privacy.microsoft.com/privacystatement). On Linux, it uses the
+WebKitGTK library of your system instead.
 
 From v0.1.5, RCSTalk also asks GitHub, shortly after it starts and then once a day, which version is
 the latest. GitHub sees your IP address and the name "RCSTalk", but no account, message or phone data.
@@ -33,6 +34,10 @@ your calendar app.
   During an update, also the downloaded version, deleted afterwards.
 - In `%TEMP%\RCSTalk`: temporary copies of files you open from a conversation, and .ics files. From
   v0.1.4, they are deleted the next time RCSTalk starts.
+
+On Linux, the same files are in `~/.config/RCSTalk` (the session and the conversation list are encrypted with a
+key kept in the same folder), `~/.local/share/RCSTalk` and `~/.cache/RCSTalk`. Other accounts on the PC cannot
+read these folders.
 
 ## How to delete it
 

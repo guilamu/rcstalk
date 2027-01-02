@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=RCSTalk
+GenericName=Messages
+Comment=SMS and RCS conversations with your Android phone
+Exec=rcstalk
+Icon=rcstalk
+Terminal=false
+Categories=Network;InstantMessaging;
+StartupWMClass=rcstalk

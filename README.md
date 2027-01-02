@@ -2,7 +2,7 @@
 
 **A native, lightweight portable Windows client for your phone's SMS and RCS, in small windows inspired by Google Talk.**
 
-**Current version: v0.1.39** · [Download for Windows](https://github.com/guilamu/rcstalk/releases/latest) (portable .exe)
+**Current version: v0.1.41** · [Download for Windows](https://github.com/guilamu/rcstalk/releases/latest) (portable .exe) · [Linux](#linux-experimental) (experimental)
 
 ![RCSTalk: conversation list, a conversation, a separate group window, a new conversation and an alert](captures/rcstalk.png)
 
@@ -116,6 +116,8 @@ sender's file name. Anything else can only be saved.
 
 ## Install
 
+### Windows
+
 RCSTalk is a **portable executable**: a single `rcstalk.exe` with no installer and no
 administrator rights needed.
 
@@ -127,6 +129,44 @@ It needs Windows 10 or 11 and the Microsoft Edge WebView2 runtime, which comes w
 Windows 11 and is only used to sign in to Google and to renew that sign-in. Windows SmartScreen may warn
 about an unsigned executable: choose "More info", then "Run anyway".
 
+### Linux (experimental)
+
+The Linux version is **experimental**. It was started by [@alexcarman](https://github.com/alexcarman), who tests it on
+Ubuntu, Fedora, Linux Mint, Omarchy and CachyOS: the author of RCSTalk does not use Linux. Please say which
+distribution and desktop you use when you [report a problem](https://github.com/guilamu/rcstalk/issues).
+
+1. Download `rcstalk-…-x86_64.AppImage` and `install.sh` from the
+   [latest release](https://github.com/guilamu/rcstalk/releases/latest), into the same folder. A version can come out for
+   Windows first: the latest one may not have them.
+2. In a terminal, in that folder: `sh install.sh`
+
+`install.sh` copies RCSTalk to `~/.local/bin/rcstalk` and adds it to your applications menu. If system packages are
+missing, it shows the command that installs them and asks before running it. You can also do without it: install the
+packages below, make the AppImage executable (`chmod +x rcstalk-*.AppImage`) and run it.
+
+It needs a 64-bit Intel or AMD PC, glibc 2.39 or later (Ubuntu 24.04, Debian 13, Fedora 40 or newer), an X11
+session or XWayland, libxkbcommon-x11, and WebKitGTK 4.1, only used to sign in to Google and to renew that sign-in:
+
+| Distribution | Command |
+| --- | --- |
+| Debian, Ubuntu | `sudo apt install libwebkit2gtk-4.1-0 libxkbcommon-x11-0` |
+| Fedora | `sudo dnf install webkit2gtk4.1 libxkbcommon-x11` |
+| Arch | `sudo pacman -S webkit2gtk-4.1 libxkbcommon-x11 gst-plugins-good` |
+
+Differences with Windows:
+
+- GNOME shows no notification area icons without an extension such as
+  [AppIndicator](https://extensions.gnome.org/extension/615/appindicator-support/). Without it, start RCSTalk
+  again to bring back a window you closed.
+- The session is encrypted (AES-256-GCM) with a key kept in `~/.config/RCSTalk/key`. Other accounts on the PC cannot
+  read it, but unlike on Windows, someone who copies your whole home folder gets the key too.
+- RCSTalk keeps its files in `~/.config/RCSTalk` and `~/.local/share/RCSTalk` (Google sign-in). Files you open are
+  copied to `~/.cache/RCSTalk` and deleted the next time RCSTalk starts. To remove RCSTalk, run
+  `sh install.sh --uninstall`, or without the installer, turn off "Launch when I log in" if you enabled it and delete
+  the AppImage. Then delete those three folders.
+
+### Check your download
+
 Since v0.1.3, GitHub Actions builds each release from the source in this repository. To check that
 your download is one of those builds, use the [GitHub CLI](https://cli.github.com):
 
@@ -134,7 +174,9 @@ your download is one of those builds, use the [GitHub CLI](https://cli.github.co
 gh attestation verify rcstalk-0.1.18-windows-x64.zip --repo guilamu/rcstalk
 ```
 
-RCSTalk keeps its settings, encrypted session and session log in `%APPDATA%\RCSTalk`, and
+### Files and removal
+
+On Windows, RCSTalk keeps its settings, encrypted session and session log in `%APPDATA%\RCSTalk`, and
 its Google sign-in in `%LOCALAPPDATA%\RCSTalk`. Files you open are copied to `%TEMP%\RCSTalk`;
 from v0.1.4, these copies are deleted the next time RCSTalk starts. To remove RCSTalk, turn off
 "Launch at Windows startup" if you enabled it, then delete `rcstalk.exe` and those three folders.
@@ -147,6 +189,9 @@ Requires Windows 10 or 11, [Rust](https://rustup.rs) and the MSVC build tools.
 cargo build --release
 ```
 
+On Linux, it takes Rust and the WebKitGTK 4.1 development files (`libwebkit2gtk-4.1-dev` on Debian and Ubuntu).
+`linux/make-appimage.sh` then packages the AppImage.
+
 The executable is `target/release/rcstalk.exe`, about 22 MB. The
 release build uses full LTO and takes a few minutes. A demo mode with fictitious data
 (no phone needed) produced the screenshots:
@@ -157,7 +202,12 @@ rcstalk --demo [--dark] [--no-taskbar] [--shots <folder>]
 
 ## Changelog
 
-### 0.1.41 (2027-01-01)
+### 0.1.41 (2027-01-02)
+
+**Added**
+
+- First experimental [Linux version](https://github.com/guilamu/rcstalk#linux-experimental), started and tested by
+  [@alexcarman](https://github.com/alexcarman).
 
 **Changed**
 

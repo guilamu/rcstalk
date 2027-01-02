@@ -9,6 +9,8 @@
 //! Google ne valent que quelques heures, et seul le navigateur qui les a reçus sait les
 //! renouveler. Le même processus, fenêtre cachée (`--renouveler-google`), en redonne de
 //! frais sans rien demander. « Dissocier » efface ce profil.
+//!
+//! Sous Linux, la fenêtre est WebKitGTK, et le profil est dans `~/.local/share/RCSTalk`.
 
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -160,6 +162,43 @@ pub fn forget_profile() {
 }
 
 /// Côté fils : ouvre la fenêtre (cachée si `renew`), attend les cookies, les écrit, quitte.
+/// Sans `gst-plugins-good`, facultatif sous Arch, WebKitGTK plante dès qu'une page prépare un son. La
+/// connexion s'en passe : la page est rechargée une fois sans lui. Autre plantage : on renonce.
+#[cfg(target_os = "linux")]
+fn reload_without_sound(webview: &wry::WebView) {
+    use webkit2gtk::{
+        SettingsExt, UserContentInjectedFrames, UserContentManagerExt, UserScript, UserScriptInjectionTime,
+        WebProcessTerminationReason, WebViewExt,
+    };
+    use wry::WebViewExtUnix;
+    // Les lecteurs existent toujours, mais ne chargent ni ne jouent rien.
+    const SILENT: &str = "(() => {
+        const media = HTMLMediaElement.prototype;
+        for (const name of ['src', 'srcObject'])
+            Object.defineProperty(media, name, { get() { return null; }, set() {}, configurable: true });
+        media.load = () => {};
+        media.play = () => Promise.resolve();
+        window.Audio = function () { return document.createElement('audio'); };
+    })();";
+    let silent = std::cell::Cell::new(false);
+    webview.webview().connect_web_process_terminated(move |view, why| {
+        if why != WebProcessTerminationReason::Crashed {
+            return;
+        }
+        if silent.replace(true) {
+            std::process::exit(2);
+        }
+        if let Some(settings) = WebViewExt::settings(view) {
+            settings.set_enable_webaudio(false);
+        }
+        if let Some(scripts) = view.user_content_manager() {
+            let (frames, when) = (UserContentInjectedFrames::AllFrames, UserScriptInjectionTime::Start);
+            scripts.add_script(&UserScript::new(SILENT, frames, when, &[], &[]));
+        }
+        view.reload();
+    });
+}
+
 /// Codes de sortie : 0 réussi, 1 fenêtre fermée, 2 WebView2 absent, 3 connexion à refaire,
 /// 4 page non chargée (renouvellement).
 pub fn run_window(renew: bool) -> ! {
@@ -169,6 +208,12 @@ pub fn run_window(renew: bool) -> ! {
     use wry::WebViewBuilder;
 
     crate::i18n::set_rust(&crate::settings::Settings::load().language);
+    // X11 comme le reste de l'application (win_linux.rs), avant que GTK ne choisisse.
+    // SAFETY : tout début du processus fils, aucun autre fil n'existe.
+    #[cfg(target_os = "linux")]
+    unsafe {
+        std::env::set_var("GDK_BACKEND", "x11")
+    };
     let event_loop = EventLoop::new();
     let window = WindowBuilder::new()
         .with_title(crate::i18n::tr("RCSTalk - sign in to Google"))
@@ -188,7 +233,7 @@ pub fn run_window(renew: bool) -> ! {
     // s'afficher un instant avec les cookies périmés.
     let known = profile_dir().is_some_and(|d| d.exists());
     let mut context = wry::WebContext::new(profile_dir());
-    let webview = WebViewBuilder::new_with_web_context(&mut context)
+    let builder = WebViewBuilder::new_with_web_context(&mut context)
         .with_url(if renew || known { RENEW_START } else { START })
         .with_on_page_load_handler(move |event, _| {
             if let Ok(mut g) = loaded_slot.lock() {
@@ -206,9 +251,19 @@ pub fn run_window(renew: bool) -> ! {
             if let Ok(mut g) = bg_slot.lock() {
                 *g = Some(req.body().clone());
             }
-        })
-        .build(&window)
-        .unwrap_or_else(|_| std::process::exit(2));
+        });
+    #[cfg(not(target_os = "linux"))]
+    let webview = builder.build(&window);
+    // Dans la mise en page GTK de la fenêtre, pour en suivre la taille : `build` y poserait une
+    // sous-fenêtre X11 de taille fixe, qui reste blanche.
+    #[cfg(target_os = "linux")]
+    let webview = {
+        use {tao::platform::unix::WindowExtUnix, wry::WebViewBuilderExtUnix};
+        builder.build_gtk(window.default_vbox().unwrap_or_else(|| std::process::exit(2)))
+    };
+    let webview = webview.unwrap_or_else(|_| std::process::exit(2));
+    #[cfg(target_os = "linux")]
+    reload_without_sound(&webview);
 
     let mut webview = Some(webview);
     let started_at = Instant::now();
@@ -217,6 +272,18 @@ pub fn run_window(renew: bool) -> ! {
     let mut botguard_started: Option<Instant> = None;
     let mut cookies_ready: Option<BTreeMap<String, String>> = None;
     let identity: Arc<Mutex<Option<Identity>>> = Arc::new(Mutex::new(None));
+
+    // GTK attend un événement, sans tenir compte de l'heure demandée par `WaitUntil` : une page
+    // immobile le laisserait dormir. On le réveille donc un peu plus souvent que `period`.
+    #[cfg(target_os = "linux")]
+    {
+        let waker = event_loop.create_proxy();
+        std::thread::spawn(move || {
+            while waker.send_event(()).is_ok() {
+                std::thread::sleep(Duration::from_millis(250));
+            }
+        });
+    }
 
     // Échéance fixe : les événements de la fenêtre (souris, clavier) ne la repoussent pas.
     let mut next_tick = Instant::now() + period;
@@ -328,12 +395,23 @@ fn finish(webview: &mut Option<wry::WebView>, login: Result<Login, i32>) -> ! {
     if let Ok(l) = &login {
         let json = serde_json::to_string(l).unwrap_or_default();
         let mut out = std::io::stdout().lock();
+        #[cfg(target_os = "linux")]
+        let json = format!("\n{json}\n");
         let _ = out.write_all(json.as_bytes());
         let _ = out.flush();
     }
     drop(webview.take());
     std::thread::sleep(Duration::from_secs(2));
     std::process::exit(login.err().unwrap_or(0))
+}
+
+/// La réponse du fils, seule sur sa ligne sous Linux : les bibliothèques du bureau (GTK, pilote
+/// graphique, méthode de saisie) écrivent parfois elles aussi sur sa sortie.
+fn answer(stdout: &[u8]) -> &[u8] {
+    if cfg!(windows) {
+        return stdout;
+    }
+    stdout.split(|&b| b == b'\n').rfind(|l| l.starts_with(b"{\"cookies\":")).unwrap_or_default()
 }
 
 /// Cookies renouvelés sans rien demander.
@@ -352,7 +430,7 @@ pub async fn google_renew() -> Result<Login, RenewError> {
         .map_err(|_| RenewError::Failed("timed out".into()))?
         .map_err(failed)?;
     match out.status.code() {
-        Some(0) => serde_json::from_slice(&out.stdout).map_err(|_| RenewError::Failed("unreadable response".into())),
+        Some(0) => serde_json::from_slice(answer(&out.stdout)).map_err(|_| RenewError::Failed("unreadable response".into())),
         Some(3) => Err(RenewError::SignIn),
         Some(EXIT_NOT_LOADED) => Err(RenewError::Failed("Google page not loaded".into())),
         c => Err(RenewError::Failed(format!("exit code {c:?}"))),
@@ -374,15 +452,23 @@ pub async fn google_login() -> Result<Login, String> {
     match out.status.code() {
         Some(0) => {}
         Some(1) => return Err(crate::i18n::tr("Google sign-in cancelled.").into()),
-        _ => return Err(crate::i18n::trf("could not open the sign-in window: {}", &[&"WebView2"])),
+        _ => return Err(crate::i18n::trf("could not open the sign-in window: {}", &[&if cfg!(windows) { "WebView2" } else { "WebKitGTK" }])),
     }
-    serde_json::from_slice(&out.stdout)
+    serde_json::from_slice(answer(&out.stdout))
         .map_err(|_| crate::i18n::tr("unreadable response from the sign-in window.").into())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reponse_du_fils() {
+        let login = Login { cookies: BTreeMap::from([("SID".into(), "x\ny".into())]), identity: None, botguard: None };
+        let json = serde_json::to_string(&login).unwrap();
+        let out = if cfg!(windows) { json } else { format!("libva info\n{json}\nfin") };
+        assert_eq!(serde_json::from_slice::<Login>(answer(out.as_bytes())).unwrap().cookies, login.cookies);
+    }
 
     #[test]
     fn connexion_terminee() {

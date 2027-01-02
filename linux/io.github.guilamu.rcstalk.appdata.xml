@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Métadonnées AppStream de l'AppImage (intégration logicielle de KDE, GNOME…). -->
+<component type="desktop-application">
+  <id>io.github.guilamu.rcstalk</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>AGPL-3.0-only</project_license>
+  <name>RCSTalk</name>
+  <summary>Small windows for your phone's SMS and RCS</summary>
+  <developer id="io.github.guilamu">
+    <name>Guilamu</name>
+  </developer>
+  <content_rating type="oars-1.1"/>
+  <description>
+    <p>RCSTalk shows the texts of your Android phone in a narrow contact list and one
+    small window per conversation, in the style of Google Talk. It talks to Google
+    Messages the same way messages.google.com does, so your phone stays the relay.</p>
+    <p>Features: search, unread markers, pinned conversations, one window per
+    conversation, reactions and quoted replies, appointments, alerts with a reply box,
+    a tray icon, light, dark or system theme, and one-click updates.</p>
+  </description>
+  <launchable type="desktop-id">rcstalk.desktop</launchable>
+  <url type="homepage">https://github.com/guilamu/rcstalk</url>
+  <url type="bugtracker">https://github.com/guilamu/rcstalk/issues</url>
+  <categories>
+    <category>Network</category>
+    <category>InstantMessaging</category>
+  </categories>
+  <screenshots>
+    <screenshot type="default">
+      <image>https://raw.githubusercontent.com/guilamu/rcstalk/main/captures/rcstalk.png</image>
+      <caption>Conversation list, a conversation, a separate group window and an alert</caption>
+    </screenshot>
+  </screenshots>
+  <keywords>
+    <keyword>sms</keyword>
+    <keyword>rcs</keyword>
+    <keyword>messages</keyword>
+  </keywords>
+</component>

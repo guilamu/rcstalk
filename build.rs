@@ -68,12 +68,16 @@ fn exe_icon() {
     let out = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("rcstalk.ico");
     std::fs::write(&out, ico).expect("écriture du .ico");
 
-    let mut res = winresource::WindowsResource::new();
-    res.set_icon(out.to_str().unwrap());
-    res.set("ProductName", "RCSTalk");
-    res.set("FileDescription", "RCSTalk");
-    if let Err(e) = res.compile() {
-        println!("cargo:warning=icône de l'exécutable non ajoutée : {e}");
+    // (winresource n'est là que pour une compilation sous Windows, voir Cargo.toml.)
+    #[cfg(windows)]
+    {
+        let mut res = winresource::WindowsResource::new();
+        res.set_icon(out.to_str().unwrap());
+        res.set("ProductName", "RCSTalk");
+        res.set("FileDescription", "RCSTalk");
+        if let Err(e) = res.compile() {
+            println!("cargo:warning=icône de l'exécutable non ajoutée : {e}");
+        }
     }
 }
 
