@@ -46,7 +46,7 @@ refresh_menu() {
 app=
 case "${1:-}" in
   --uninstall)
-    rm -f "$bin" "$bin.old" "$entry" "$png" "$svg" "$autostart"
+    rm -f "$bin" "$bin.old" "$bin.new" "$entry" "$png" "$svg" "$autostart"
     refresh_menu
     echo "RCSTalk is removed. If it is still running, quit it from its icon."
     echo "Your settings and your session are kept. To delete them too:"
@@ -135,7 +135,7 @@ cp "$share/icons/hicolor/scalable/apps/rcstalk.svg" "$svg"
 
 # Path in an Exec line: quoted, with the escapes of .desktop files.
 exec_path=$(printf '%s' "$bin" | sed -e 's/\\/\\\\\\\\/g' -e 's/["`$]/\\\\&/g' -e 's/%/%%/g')
-while IFS= read -r line; do
+while IFS= read -r line || [ -n "$line" ]; do
   case "$line" in
     Exec=*) printf 'Exec="%s"\n' "$exec_path" ;;
     *) printf '%s\n' "$line" ;;
@@ -147,7 +147,7 @@ mv -f "$bin.new" "$bin"
 
 # "Launch when I log in" was turned on with an AppImage kept elsewhere.
 if [ -f "$autostart" ]; then
-  while IFS= read -r line; do
+  while IFS= read -r line || [ -n "$line" ]; do
     case "$line" in
       Exec=*) printf 'Exec="%s" --demarrage\n' "$exec_path" ;;
       *) printf '%s\n' "$line" ;;

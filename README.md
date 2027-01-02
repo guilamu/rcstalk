@@ -153,6 +153,8 @@ session or XWayland, libxkbcommon-x11, and WebKitGTK 4.1, only used to sign in t
 | Fedora | `sudo dnf install webkit2gtk4.1 libxkbcommon-x11` |
 | Arch | `sudo pacman -S webkit2gtk-4.1 libxkbcommon-x11 gst-plugins-good` |
 
+AppImages also need `fuse3`, which most distributions already have.
+
 Differences with Windows:
 
 - GNOME shows no notification area icons without an extension such as
